@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy · MIT Krillion</title>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    body { background: #2e2722; }
+    .privacy { max-width: 680px; margin: 0 auto; padding: 48px 22px 80px; color: #f1e6d6; font: 21px/1.35 'VT323', monospace; }
+    .privacy h1 { font: 18px/1.6 'Press Start 2P', monospace; color: #fff; margin: 0 0 6px; }
+    .privacy h2 { font-size: 24px; letter-spacing: 3px; color: #ffe8b5; margin: 34px 0 8px; font-weight: 400; }
+    .privacy p, .privacy li { color: #e7dccb; }
+    .privacy ul { padding-left: 22px; margin: 6px 0; }
+    .privacy a { color: #ffe8b5; }
+    .privacy .updated { color: #bfae99; font-size: 17px; }
+  </style>
+</head>
+<body>
+<main class="privacy">
+  <h1>PRIVACY</h1>
+  <p class="updated">MIT Krillion · unofficial, made for MIT, not run by MIT · updated December 14, 2026</p>
+
+  <p>In short: you can play with just a nickname. Adding yourself is optional, you choose what to share,
+  and you can delete it any time. Nothing is sold or used for ads.</p>
+
+  <h2>WHEN YOU PLAY</h2>
+  <ul>
+    <li><strong>In your browser:</strong> a random player ID, the name you type and today’s progress, kept in the browser’s local storage. There are no cookies.</li>
+    <li><strong>On the server:</strong> your player ID, your leaderboard name, the answers you type each round, your score and when you finished. This runs the game and the leaderboard.</li>
+    <li><strong>Answer counts:</strong> how often each answer is picked, and answers that were not on the list, are saved without your ID. They make the rarity scores better over time.</li>
+    <li><strong>Suggestions and votes</strong> you make after a game are saved with your player ID, so each person votes once.</li>
+    <li><strong>Your network address</strong> is used briefly, in memory only, to stop floods of requests. It is not saved.</li>
+  </ul>
+
+  <h2>IF YOU ADD YOURSELF (OPTIONAL)</h2>
+  <ul>
+    <li><strong>Your MIT email</strong> is used once to send you a code. It is not stored: the server keeps only a scrambled fingerprint of it, so it can recognize you next time.</li>
+    <li><strong>What you enter:</strong> name, role, class year, course, dorm or campus location, clubs, and any links (LinkedIn, Instagram, GitHub, website), plus your consent.</li>
+  </ul>
+
+  <h2>WHO SEES WHAT</h2>
+  <ul>
+    <li><strong>Everyone</strong> sees the leaderboard: name, score, rank, and course and class year if you added yourself.</li>
+    <li><strong>Anyone who taps your name</strong> sees your role, course, class year, dorm or location and clubs. Your links show only if you ticked “show”.</li>
+    <li><strong>Club counts</strong> (how many players list a club, never who) help improve answer lists.</li>
+    <li><strong>The person who runs the game</strong> can see the stored data in order to run it. It is not shared with anyone else.</li>
+  </ul>
+
+  <h2>OTHER SERVICES</h2>
+  <ul>
+    <li><strong>Gmail</strong> sends the verification codes, so your MIT address passes through Google.</li>
+    <li><strong>Google Fonts</strong> and <strong>Wikimedia</strong> serve the game’s fonts and campus photo, so your browser contacts them.</li>
+    <li><strong>Groq</strong>, an AI service, checks player-suggested answers and proposes new questions. It gets the question and the suggested text only, never names, emails or profiles.</li>
+  </ul>
+
+  <h2>HOW LONG</h2>
+  <p>Game records and leaderboards are kept so answer rarity can be measured over time. Profiles stay until you delete them.</p>
+
+  <h2>DELETING</h2>
+  <ul>
+    <li><strong>Your profile:</strong> finish a game, open <em>YOUR PROFILE</em> at the bottom of the results page and press <em>DELETE MY DATA</em>. Your profile, sessions and any pending code are removed right away.</li>
+    <li><strong>Anything else</strong> (your leaderboard name or game history): {{CONTACT}}</li>
+  </ul>
+
+  <p><a href="/">← Back to the game</a></p>
+</main>
+</body>
+</html>

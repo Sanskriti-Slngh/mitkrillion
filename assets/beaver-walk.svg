@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" shape-rendering="crispEdges">
+ <!-- A beaver seen from behind, walking toward the Great Dome. -->
+ <path fill="#523327" d="M14 37H8v5H4v8h5v5h12v-5h6V39H14z"/>
+ <path fill="#8b6048" d="M8 43h9v4H8zm3 6h9v3h-9z"/>
+ <path fill="#523327" d="M20 10h6V5h7v4h7V5h7v6h4v7h3v23h-4v10h-5v7H21v-7h-5V40h-4V20h3v-9z"/>
+ <path fill="#a76b45" d="M20 15h26v7h5v16h-5v6H20v-6h-5V22h5z"/>
+ <path fill="#75452f" d="M21 15h24v9H21z"/>
+ <path fill="#a62e3d" d="M18 31h30v17H18z"/><path fill="#c5494d" d="M22 33h22v11H22z"/>
+ <path fill="#f5e9d2" d="M25 34h16v3H25zm6 3h4v7h-4z"/>
+ <path fill="#543529" d="M18 47h13v8H18zm19 0h13v8H37z"/>
+ <path fill="#b37a50" d="M13 30h6v12h-6zm34 0h6v12h-6z"/>
+</svg>

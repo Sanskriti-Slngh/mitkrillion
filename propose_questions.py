@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""Propose new everyday questions with an LLM, Krillion-style: the LLM writes prompts, the facts come from data.
+
+For each sourced answer pool (MIT Engage clubs, campus places, dining, a course's classes or
+professors, hacks, ...) the LLM sees the pool's answer names and the prompts already used, and
+proposes new prompts that pick out a subset, such as "Name an MIT club with a pun in its name" or
+"Name a Course 6 class about machine learning". It answers with indices into the pool, so it
+cannot invent answers. A second pass checks every chosen answer against its prompt and drops the
+ones that don't fit. Proposals that are near-duplicates of past or existing prompts, or have fewer
+than seven answers, are rejected automatically, and everything else is approved automatically
+(use --review-first to hold proposals for a person instead). The server tops up the supply on its
+own each day when unused everyday questions run low (top_up).
+
+    python3 propose_questions.py                  # propose for a few pools (a handful of LLM calls)
+    python3 propose_questions.py --pools 8        # more pools
+    python3 propose_questions.py --review-first   # hold proposals in pending.json for review
+    python3 propose_questions.py --review         # list pending proposals
+    python3 propose_questions.py --approve ID ... # or --approve all
+    python3 propose_questions.py --reject ID ...  # also removes an approved proposal not yet asked
+
+Approved proposals join the daily rotation (families.proposal_specs). Rarity is still measured
+from student posts and player answers, and a question still never repeats. Needs GROQ_API_KEY in
+the environment or in .env; GROQ_MODEL overrides the model.
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import random
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+
+import families
+import generate_daily as gen
+from sources import Sources
+
+ROOT = Path(__file__).resolve().parent
+PROPOSALS = ROOT / 'data' / 'proposals'
+API = 'https://api.groq.com/openai/v1/chat/completions'
+DEFAULT_MODEL = 'openai/gpt-oss-120b'
+MAX_POOL = 400
+MAX_SHOWN = 150      # answers shown per call: Groq's free tier allows 8,000 tokens a minute
+PAUSE = 45           # seconds between pools, for the same limit
+MIN_ANSWERS = 7
+
+
+def api_key():
+    key = os.environ.get('GROQ_API_KEY')
+    env = ROOT / '.env'
+    if not key and env.exists():
+        for line in env.read_text().splitlines():
+            if line.strip().startswith('GROQ_API_KEY='):
+                key = line.split('=', 1)[1].strip().strip('"\'')
+    return key or None
+
+
+def ask(messages, key, model=None, attempts=4):
+    """One chat call; returns the parsed JSON reply. Retries rate limits and malformed JSON."""
+    use_format = True
+    for attempt in range(attempts):
+        payload = {'model': model or os.environ.get('GROQ_MODEL', DEFAULT_MODEL), 'messages': messages, 'temperature': 0.6,
+                   'max_completion_tokens': 4000, 'reasoning_effort': 'low'}
+        if use_format:
+            payload['response_format'] = {'type': 'json_object'}
+        request = urllib.request.Request(API, data=json.dumps(payload).encode(), headers={
+            'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json', 'User-Agent': 'MITKrillion/3.0'})
+        try:
+            with urllib.request.urlopen(request, timeout=180) as response:
+                content = json.load(response)['choices'][0]['message']['content'] or ''
+            match = re.search(r'\{.*\}', content, re.S)
+            return json.loads(match.group(0) if match else content)
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode('utf-8', 'replace')[:300]
+            if exc.code == 429 and attempt < attempts - 1:
+                time.sleep(float(exc.headers.get('Retry-After') or 20 * (attempt + 1)))
+                continue
+            if exc.code == 400 and 'json_validate_failed' in detail and attempt < attempts - 1:
+                use_format = False  # parse the JSON out of a plain reply instead
+                continue
+            raise OSError(f'HTTP {exc.code}: {detail}') from exc
+        except (ValueError, KeyError):
+            if attempt == attempts - 1:
+                raise
+    return {}
+
+
+# ---- answer pools ---------------------------------------------------------------
+def pools(specs_by_family):
+    """Sourced answer sets the LLM may filter: {pool id: (description, family, source spec, [entries])}."""
+    specs = {s.id: s for ss in specs_by_family.values() for s in ss}
+    out = {}
+
+    def union(pool_id, description, family, members):
+        members = [s for s in members if s]
+        if not members:
+            return
+        entries = list({e.key: e for s in members for e in s.entries}.values())
+        out[pool_id] = (description, family, members[0], entries[:MAX_POOL])
+    union('clubs', 'MIT student clubs and groups (MIT Engage directory)', 'clubs',
+          [s for i, s in specs.items() if i.startswith('clubs:cat:')])
+    union('places', 'MIT campus places: buildings, libraries, lounges, dorms, landmarks', 'lore',
+          [specs.get('campus:study-spots'), specs.get('wiki:buildings'), specs.get('campus:dorms')])
+    union('dining', 'places to eat on MIT’s campus (MIT dining locations)', 'lore', [specs.get('campus:food')])
+    union('hacks', 'MIT hacks from the IHTFP Hack Gallery', 'hacks', [s for i, s in specs.items() if i.startswith('hacks:')])
+    union('student-life', 'MIT student life, traditions, groups and institutions (Wikipedia)', 'lore',
+          [specs.get('wiki:traditions'), specs.get('wiki:student-life')])
+    union('greek', 'MIT fraternities, sororities and living groups', 'clubs',
+          [specs.get('greek:fraternities'), specs.get('greek:sororities'), specs.get('clubs:type:fsilg')])
+    for course in families.COURSE_NAMES:
+        name = families.COURSE_NAMES[course]
+        union(f'classes:{course}', f'MIT Course {course} ({name}) classes, as "number title"', 'academics',
+              [specs.get(f'course:{course}:classes')])
+    return out
+
+
+SYSTEM = ('You write questions for MIT Krillion, a daily trivia game for MIT students and faculty. Each question is a short '
+          'prompt like "Name a ___" that most MIT students could answer from everyday campus life, without looking anything '
+          'up. Prompts are about MIT life itself (what things are, what they are for, where they are, what students do there), '
+          'never about the data: no mention of Wikipedia, lists, titles, letters, spelling or word counts. '
+          'You never invent answers: you may only choose answers from the numbered list you are given, by their numbers. '
+          'Reply with JSON only.')
+
+
+def shown(entries):
+    """The answers to show: the best-known first (by student mentions), at most MAX_SHOWN."""
+    return sorted(entries, key=lambda e: -(e.familiarity or 0))[:MAX_SHOWN]
+
+
+def propose_for_pool(pool_id, pool, avoid, key, per_pool=3):
+    description, family, _, entries = pool
+    listing = '\n'.join(f'{i}. {e.aliases[0][:60]}' for i, e in enumerate(entries))
+    prompt = (f'Answer list: {description}.\n{listing}\n\n'
+              f'Prompts already used or planned (do not repeat or paraphrase these):\n' + '\n'.join(f'- {p}' for p in avoid[:40]) +
+              f'\n\nPropose up to {per_pool} NEW prompts. Each must pick out a clear subset of this list by a property students '
+              'would recognise (a theme, a kind, a word in the name, what it is about, where it is), have at least 7 fitting '
+              'answers in the list, and not be so broad that it is the whole list. Keep prompts under 70 characters and start '
+              'with "Name". For each prompt list the numbers of EVERY answer in the list that fits, and optionally a few '
+              'nicknames students really use for those answers.\n'
+              'JSON format: {"questions": [{"prompt": "...", "answers": [numbers], "aliases": {"number": ["nickname"]}}]}')
+    reply = ask([{'role': 'system', 'content': SYSTEM}, {'role': 'user', 'content': prompt}], key)
+    return reply.get('questions', []) if isinstance(reply, dict) else []
+
+
+def verify(prompt, entries, key):
+    """Second pass: keep only the answers the model confirms fit the prompt."""
+    listing = '\n'.join(f'{i}. {e.aliases[0]}' for i, e in enumerate(entries))
+    reply = ask([{'role': 'system', 'content': SYSTEM},
+                 {'role': 'user', 'content': f'Prompt: "{prompt}"\nCandidate answers:\n{listing}\n\nWhich numbers truly fit the '
+                                             'prompt? Be strict: drop anything doubtful. JSON: {"fit": [numbers]}'}], key)
+    fit = reply.get('fit', []) if isinstance(reply, dict) else []
+    return [entries[i] for i in fit if isinstance(i, int) and 0 <= i < len(entries)]
+
+
+# ---- storage --------------------------------------------------------------------
+def load(name):
+    path = PROPOSALS / f'{name}.json'
+    return json.loads(path.read_text(encoding='utf-8')) if path.exists() else []
+
+
+def save(name, rows):
+    PROPOSALS.mkdir(parents=True, exist_ok=True)
+    (PROPOSALS / f'{name}.json').write_text(json.dumps(rows, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+
+def all_prompts(specs_by_family, history):
+    prompts = [q['prompt'] for _, q in history] + [s.prompt for ss in specs_by_family.values() for s in ss]
+    prompts += [p['prompt'] for name in ('pending', 'approved', 'rejected') for p in load(name)]
+    return prompts
+
+
+def check(prompt, answers, pool_entries, known_prompts):
+    """Automatic rejection reasons, or None."""
+    if not re.match(r'^Name\b', prompt) or len(prompt) > 90:
+        return 'prompt must start with "Name" and be short'
+    if re.search(r'(?i)wikipedia|\btitle|\blist(ed)?\b|\bletters?\b|starts? with|ends? with|\bspelled|word count|\bwords?\b', prompt):
+        return 'about the data, not about MIT'
+    if len(answers) < MIN_ANSWERS:
+        return f'only {len(answers)} answers fit'
+    if len(answers) > 0.8 * len(pool_entries):
+        return 'too broad: nearly the whole list'
+    words = gen.prompt_words(prompt)
+    if any(gen.similar(words, gen.prompt_words(p)) or gen.normalize_alias(p) == gen.normalize_alias(prompt) for p in known_prompts):
+        return 'repeats or paraphrases an existing prompt'
+    return None
+
+
+def propose(count, log=print, auto_approve=True, src=None, specs=None):
+    """Ask the LLM about `count` pools (least-used pools first). Returns how many proposals were kept."""
+    key = api_key()
+    if not key:
+        raise RuntimeError('Set GROQ_API_KEY (environment or .env) to propose questions.')
+    day = dt.date.today()
+    src = src or Sources()
+    specs = specs or families.all_specs(src, day, log=lambda m: None)
+    history = gen.load_history(day + dt.timedelta(days=1))
+    available = pools(specs)
+    asked = collections.Counter(p['pool'] for p in load('pending') + load('approved') + load('rejected'))
+    order = sorted(available, key=lambda pid: (asked[pid], pid.startswith('classes:'), random.random()))[:count]
+    target = 'approved' if auto_approve else 'pending'
+    kept, rejected, known = load(target), load('rejected'), all_prompts(specs, history)
+    before = len(kept)
+    for n, pool_id in enumerate(order):
+        description, family, source_spec, entries = available[pool_id]
+        entries = shown(entries)
+        if n:
+            time.sleep(PAUSE)
+        log(f'Pool {pool_id} ({len(entries)} answers shown)')
+        words = gen.prompt_words(description) | {w for e in entries[:20] for w in gen.prompt_words(e.aliases[0])}
+        related = sorted(known, key=lambda p: -len(gen.prompt_words(p) & words))
+        try:
+            ideas = propose_for_pool(pool_id, (description, family, source_spec, entries), related, key)
+        except (OSError, ValueError) as exc:
+            log(f'  LLM call failed: {exc}')
+            continue
+        for idea in ideas:
+            prompt = ' '.join(str(idea.get('prompt', '')).split())
+            picked = [entries[i] for i in dict.fromkeys(idea.get('answers', [])) if isinstance(i, int) and 0 <= i < len(entries)]
+            reason = check(prompt, picked, entries, known)
+            if not reason:
+                time.sleep(PAUSE / 3)
+                picked = verify(prompt, picked, key)
+                reason = check(prompt, picked, entries, known)
+            if reason:
+                log(f'  rejected: {prompt!r}: {reason}')
+                if prompt:  # remembered, so the same idea is not proposed again
+                    rejected.append({'id': 'llm:' + hashlib.sha256(prompt.lower().encode()).hexdigest()[:10], 'pool': pool_id,
+                                     'prompt': prompt, 'answers': [], 'reason': reason, 'proposed': day.isoformat()})
+                known.append(prompt)
+                continue
+            index = {i: e for i, e in enumerate(entries)}
+            aliases = {}
+            for number, names in (idea.get('aliases') or {}).items():
+                e = index.get(int(number)) if str(number).isdigit() else None
+                if e in picked and isinstance(names, list):
+                    aliases[e.key] = [n.strip() for n in names if isinstance(n, str) and 2 < len(n.strip()) <= 40][:3]
+            pid = 'llm:' + hashlib.sha256(prompt.lower().encode()).hexdigest()[:10]
+            kept.append({'id': pid, 'pool': pool_id, 'family': family, 'prompt': prompt, 'answers': [e.key for e in picked],
+                            'names': [e.aliases[0] for e in picked], 'aliases': aliases, 'source_title': source_spec.source_title,
+                            'source_url': source_spec.source_url, 'model': os.environ.get('GROQ_MODEL', DEFAULT_MODEL),
+                            'proposed': day.isoformat()})
+            known.append(prompt)
+            log(f'  {"approved" if auto_approve else "proposed"} {pid}: {prompt} ({len(picked)} answers)')
+    save(target, kept)
+    save('rejected', rejected)
+    return len(kept) - before
+
+
+def top_up(min_everyday=60, pools_per_run=8, log=print):
+    """Run the proposer when fewer than min_everyday unused everyday questions remain. Used by the server once a day."""
+    if not api_key():
+        return 0
+    day = dt.date.today()
+    src = Sources()
+    specs = families.all_specs(src, day, log=lambda m: None)
+    fresh = gen.fresh_specs(specs, gen.load_history(day + dt.timedelta(days=1)))
+    unused = sum(1 for ss in fresh.values() for s in ss if s.depth == 'everyday')
+    if unused >= min_everyday:
+        return 0
+    log(f'{unused} unused everyday questions; asking the LLM for more')
+    return propose(pools_per_run, log=log, src=src, specs=specs)
+
+
+def review():
+    for p in load('pending'):
+        print(f'{p["id"]}  [{p["pool"]}] {p["prompt"]}  ({len(p["answers"])} answers)')
+        print('    ' + '; '.join(p['names'][:15]) + (' …' if len(p['names']) > 15 else ''))
+
+
+def decide(ids, approve):
+    pending = load('pending')
+    chosen = [p for p in pending if 'all' in ids or p['id'] in ids]
+    save('pending', [p for p in pending if p not in chosen])
+    if not approve:  # an auto-approved proposal can be withdrawn too (published questions stay in history)
+        approved = load('approved')
+        chosen += [p for p in approved if p['id'] in ids]
+        save('approved', [p for p in approved if p['id'] not in ids])
+    target = 'approved' if approve else 'rejected'
+    save(target, load(target) + chosen)
+    print(f'{"Approved" if approve else "Rejected"} {len(chosen)} proposal(s).')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--pools', type=int, default=4)
+    parser.add_argument('--review-first', action='store_true', help='hold proposals for review instead of approving them')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--review', action='store_true')
+    group.add_argument('--approve', nargs='+')
+    group.add_argument('--reject', nargs='+')
+    args = parser.parse_args()
+    if args.review:
+        review()
+    elif args.approve:
+        decide(args.approve, True)
+    elif args.reject:
+        decide(args.reject, False)
+    else:
+        try:
+            propose(args.pools, auto_approve=not args.review_first)
+        except RuntimeError as exc:
+            sys.exit(str(exc))
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.pyc
+.DS_Store
+
+# Secrets: never commit
+.env
+data/profiles/
+
+# Player data
+data/stats/
+data/community/
+data/archive/
+data/ops/
+
+# Answers (published, future, retired and proposed questions): a public repo would give them away.
+# These live on the server only; back them up from there (see README, "Deploying").
+data/packs/
+data/packs-v2/
+data/packs-retired/
+data/proposals/
+data/drafts/
+data/drafts-v2/
+
+# Rebuildable caches
+data/cache/
+data/corpus/

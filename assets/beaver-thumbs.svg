@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" shape-rendering="crispEdges">
+ <!-- The front-facing beaver, giving a thumbs up with its right paw. -->
+ <path fill="#533324" d="M4 34h7v-5h7v8h-5v6H5v-4H1v-5z"/><path fill="#96634a" d="M5 35h7v4H5z"/>
+ <path fill="#6b402d" d="M21 8h8V4h8v4h7v6h6v7h4v18h-5v7h-5v7H20v-7h-5v-7h-5V22h4v-8h7z"/>
+ <path fill="#a86b42" d="M21 14h23v6h5v18h-5v7h-6v4H23v-4h-5v-7h-4V23h7z"/>
+ <path fill="#d69a6a" d="M25 25h17v13H25z"/><path fill="#30201b" d="M20 20h5v5h-5zm22 0h5v5h-5zM30 27h7v4h-7z"/>
+ <path fill="#fff5d9" d="M29 32h4v7h-4zm5 0h4v7h-4z"/><path fill="#8d3435" d="M18 45h29v9H18z"/><path fill="#f0d9a1" d="M27 46h11v5H27z"/>
+ <path fill="#4d2e22" d="M16 53h12v6H16zm23 0h12v6H39z"/>
+ <path fill="#533324" d="M45 41h7v9h-7zM50 35h12v12H50zM53 25h7v11h-7z"/>
+ <path fill="#a86b42" d="M46 42h5v7h-5zM51 36h10v10H51zM54 26h5v10h-5z"/>
+ <path fill="#d69a6a" d="M52 39h8v1h-8zm0 3h8v1h-8zM55 27h3v2h-3z"/>
+</svg>

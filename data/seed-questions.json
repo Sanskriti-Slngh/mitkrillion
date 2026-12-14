@@ -1,0 +1,2966 @@
+[
+  {
+    "category": "DOME HACKS",
+    "prompt": "Name something that hackers have put on MIT’s Great Dome.",
+    "answers": [
+      [
+        [
+          "police car",
+          "campus police car",
+          "police cruiser"
+        ],
+        10,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "cow",
+          "hilltop cow"
+        ],
+        10,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "TARDIS",
+          "doctor who tardis"
+        ],
+        30,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "fire truck",
+          "fire engine"
+        ],
+        30,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Apollo lunar module",
+          "lunar module",
+          "apollo"
+        ],
+        30,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Wright Flyer",
+          "wright brothers plane"
+        ],
+        60,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "the One Ring",
+          "one ring",
+          "lord of the rings ring"
+        ],
+        60,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "pirate flag"
+        ],
+        60,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Batman symbol",
+          "bat signal",
+          "batman logo"
+        ],
+        60,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Pac-Man",
+          "pacman"
+        ],
+        85,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "solar powered subway car",
+          "subway car"
+        ],
+        85,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Triforce",
+          "zelda triforce"
+        ],
+        85,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Olympic medal",
+          "torino 2006 medal"
+        ],
+        85,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MOM heart",
+          "mom on the dome"
+        ],
+        100,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ]
+    ],
+    "source": {
+      "title": "Source for DOME HACKS",
+      "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html"
+    },
+    "scoring": "Editorial familiarity estimates, not live player counts. Exactly one answer is designated Brass Rat.",
+    "coverage": "The list is a reviewed starting set and may not contain every valid answer."
+  },
+  {
+    "category": "NOBEL CONNECTIONS",
+    "prompt": "Name a Nobel laureate on MIT Physics’ list of MIT-connected laureates.",
+    "answers": [
+      [
+        [
+          "Richard Feynman",
+          "feynman",
+          "richard p feynman"
+        ],
+        10,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Rainer Weiss",
+          "weiss"
+        ],
+        10,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Wolfgang Ketterle",
+          "ketterle"
+        ],
+        30,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Frank Wilczek",
+          "wilczek"
+        ],
+        30,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Murray Gell-Mann",
+          "gell mann"
+        ],
+        30,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Andrea Ghez",
+          "ghez"
+        ],
+        30,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Steven Weinberg",
+          "weinberg"
+        ],
+        30,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "George Smoot",
+          "smoot"
+        ],
+        30,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Samuel Ting",
+          "samuel chao chung ting"
+        ],
+        30,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Burton Richter",
+          "richter"
+        ],
+        60,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Adam Riess",
+          "adam g riess"
+        ],
+        60,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Eric Cornell",
+          "eric a cornell"
+        ],
+        60,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Carl Wieman",
+          "carl e wieman"
+        ],
+        60,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Robert Laughlin",
+          "robert b laughlin"
+        ],
+        60,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "William Phillips",
+          "william d phillips"
+        ],
+        60,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Clifford Shull",
+          "clifford g shull"
+        ],
+        60,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Jerome Friedman",
+          "jerome i friedman"
+        ],
+        60,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Henry Kendall",
+          "henry w kendall"
+        ],
+        85,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Norman Ramsey",
+          "norman f ramsey"
+        ],
+        85,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Jack Steinberger",
+          "steinberger"
+        ],
+        85,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "John Van Vleck",
+          "john hasbrouck van vleck"
+        ],
+        85,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "John Robert Schrieffer",
+          "john schrieffer"
+        ],
+        85,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Luis Alvarez",
+          "luis w alvarez"
+        ],
+        85,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Hans Bethe",
+          "hans albrecht bethe"
+        ],
+        85,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Charles Townes",
+          "charles hard townes"
+        ],
+        85,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Isidor Rabi",
+          "i i rabi",
+          "isidor isaac rabi"
+        ],
+        100,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ]
+    ],
+    "source": {
+      "title": "Source for NOBEL CONNECTIONS",
+      "url": "https://physics.mit.edu/about-physics/nobel-prize/"
+    },
+    "scoring": "Editorial familiarity estimates, not live player counts. Exactly one answer is designated Brass Rat.",
+    "coverage": "The list is a reviewed starting set and may not contain every valid answer."
+  },
+  {
+    "category": "CAMPUS MAP",
+    "prompt": "Name a named MIT building or facility shown on the campus map.",
+    "answers": [
+      [
+        [
+          "Stata Center",
+          "stata",
+          "building 32"
+        ],
+        10,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Kresge Auditorium",
+          "kresge"
+        ],
+        10,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Stratton Student Center",
+          "student center",
+          "w20"
+        ],
+        30,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Green Building",
+          "building 54"
+        ],
+        30,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Hayden Library",
+          "hayden"
+        ],
+        30,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Zesiger Sports and Fitness Center",
+          "zesiger",
+          "z center",
+          "z-centre"
+        ],
+        30,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Walker Memorial",
+          "walker"
+        ],
+        30,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MIT Chapel",
+          "chapel"
+        ],
+        30,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Rogers Building",
+          "building 7"
+        ],
+        30,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Maclaurin Buildings",
+          "maclaurin"
+        ],
+        60,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Wiesner Building",
+          "wiesner",
+          "e15"
+        ],
+        60,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Koch Institute",
+          "koch institute for integrative cancer research"
+        ],
+        60,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Landau Building",
+          "landau"
+        ],
+        60,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Dreyfus Building",
+          "dreyfus"
+        ],
+        60,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Bush Building",
+          "vannevar bush building"
+        ],
+        60,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Compton Laboratories",
+          "compton labs"
+        ],
+        60,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Guggenheim Aeronautical Laboratory",
+          "guggenheim lab"
+        ],
+        60,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Dorrance Building",
+          "dorrance"
+        ],
+        60,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Fairchild Building",
+          "fairchild"
+        ],
+        85,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "McNair Building",
+          "mcnair"
+        ],
+        85,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Hermann Building",
+          "hermann"
+        ],
+        85,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Homberg Building",
+          "homberg"
+        ],
+        85,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Muckley Building",
+          "muckley"
+        ],
+        85,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "The Simons Building",
+          "simons building"
+        ],
+        85,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Linde Music Building",
+          "linde"
+        ],
+        85,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Whitaker Building",
+          "whitaker"
+        ],
+        85,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Wright Brothers Wind Tunnel",
+          "wright brothers tunnel"
+        ],
+        100,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ]
+    ],
+    "source": {
+      "title": "Source for CAMPUS MAP",
+      "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf"
+    },
+    "scoring": "Editorial familiarity estimates, not live player counts. Exactly one answer is designated Brass Rat.",
+    "coverage": "The list is a reviewed starting set and may not contain every valid answer."
+  },
+  {
+    "category": "WEST CAMPUS",
+    "prompt": "Name an MIT facility whose campus building number starts with W.",
+    "answers": [
+      [
+        [
+          "Stratton Student Center",
+          "student center",
+          "w20"
+        ],
+        10,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Kresge Auditorium",
+          "kresge",
+          "w16"
+        ],
+        10,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Simmons Hall",
+          "simmons",
+          "w79"
+        ],
+        30,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Baker House",
+          "baker",
+          "w7"
+        ],
+        30,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Zesiger Sports and Fitness Center",
+          "z center",
+          "zesiger",
+          "w35"
+        ],
+        30,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MacGregor House",
+          "macgregor",
+          "w61"
+        ],
+        30,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Maseeh Hall",
+          "maseeh",
+          "w1"
+        ],
+        60,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "McCormick Hall",
+          "mccormick",
+          "w4"
+        ],
+        60,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Burton-Conner House",
+          "burton conner",
+          "bc",
+          "w51"
+        ],
+        60,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "New House",
+          "w70"
+        ],
+        60,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Tang Residence Hall",
+          "tang hall",
+          "w84"
+        ],
+        60,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Westgate",
+          "w85"
+        ],
+        60,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Linde Music Building",
+          "linde",
+          "w18"
+        ],
+        85,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Johnson Athletics Center",
+          "johnson athletics",
+          "w34"
+        ],
+        85,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "du Pont Athletic Center",
+          "du pont athletic center",
+          "w32"
+        ],
+        85,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Rockwell Cage",
+          "rockwell",
+          "w33"
+        ],
+        85,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Resch Boathouse",
+          "resch",
+          "w8"
+        ],
+        85,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Carr Indoor Tennis Facility",
+          "carr tennis",
+          "w53"
+        ],
+        100,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ]
+    ],
+    "source": {
+      "title": "Source for WEST CAMPUS",
+      "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf"
+    },
+    "scoring": "Editorial familiarity estimates, not live player counts. Exactly one answer is designated Brass Rat.",
+    "coverage": "The list is a reviewed starting set and may not contain every valid answer."
+  },
+  {
+    "category": "DORM LORE",
+    "prompt": "Name one of MIT’s undergraduate residence halls listed in its housing guide.",
+    "answers": [
+      [
+        [
+          "Simmons Hall",
+          "simmons"
+        ],
+        10,
+        {
+          "url": "https://housing.mit.edu/residences",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Baker House",
+          "baker"
+        ],
+        10,
+        {
+          "url": "https://housing.mit.edu/residences",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "East Campus",
+          "ec"
+        ],
+        30,
+        {
+          "url": "https://housing.mit.edu/residences",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Maseeh Hall",
+          "maseeh"
+        ],
+        30,
+        {
+          "url": "https://housing.mit.edu/residences",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Next House",
+          "next"
+        ],
+        60,
+        {
+          "url": "https://housing.mit.edu/residences",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MacGregor House",
+          "macgregor"
+        ],
+        60,
+        {
+          "url": "https://housing.mit.edu/residences",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Burton-Conner House",
+          "burton conner",
+          "bc"
+        ],
+        60,
+        {
+          "url": "https://housing.mit.edu/residences",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "New House"
+        ],
+        85,
+        {
+          "url": "https://housing.mit.edu/residences",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "New Vassar",
+          "vassar"
+        ],
+        85,
+        {
+          "url": "https://housing.mit.edu/residences",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "McCormick Hall",
+          "mccormick"
+        ],
+        85,
+        {
+          "url": "https://housing.mit.edu/residences",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Random Hall",
+          "random"
+        ],
+        100,
+        {
+          "url": "https://housing.mit.edu/residences",
+          "views": null,
+          "method": "editorial"
+        }
+      ]
+    ],
+    "source": {
+      "title": "Source for DORM LORE",
+      "url": "https://housing.mit.edu/residences"
+    },
+    "scoring": "Editorial familiarity estimates, not live player counts. Exactly one answer is designated Brass Rat.",
+    "coverage": "The list is a reviewed starting set and may not contain every valid answer."
+  },
+  {
+    "category": "CAMPUS CULTURE",
+    "prompt": "Name an MIT student group, publication, or event documented in the student-life history.",
+    "answers": [
+      [
+        [
+          "MIT Mystery Hunt",
+          "mystery hunt"
+        ],
+        10,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "HackMIT"
+        ],
+        10,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "The Tech"
+        ],
+        30,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "WMBR",
+          "walker memorial basement radio"
+        ],
+        30,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Student Information Processing Board",
+          "sipb"
+        ],
+        30,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MIT Outing Club",
+          "outing club"
+        ],
+        30,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MIT Science Fiction Society",
+          "mitsfs"
+        ],
+        30,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Lecture Series Committee",
+          "lsc"
+        ],
+        60,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MIT Emergency Medical Services",
+          "mit ems",
+          "ems"
+        ],
+        60,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "TechX"
+        ],
+        60,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MakeMIT"
+        ],
+        60,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Blueprint"
+        ],
+        60,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "xFair"
+        ],
+        60,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "THINK"
+        ],
+        85,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "ProjX"
+        ],
+        85,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MIT Assassins Guild",
+          "assassins guild"
+        ],
+        85,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MIT Radio Society",
+          "w1mx"
+        ],
+        85,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MIT 100K Entrepreneurship Competition",
+          "mit 100k",
+          "100k"
+        ],
+        85,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Harvard MIT Mathematics Tournament",
+          "hmmt"
+        ],
+        85,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MIT Undergraduate Research Journal",
+          "murj"
+        ],
+        100,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ]
+    ],
+    "source": {
+      "title": "Source for CAMPUS CULTURE",
+      "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT"
+    },
+    "scoring": "Editorial familiarity estimates, not live player counts. Exactly one answer is designated Brass Rat.",
+    "coverage": "The list is a reviewed starting set and may not contain every valid answer."
+  },
+  {
+    "category": "COURSE NUMBERS",
+    "prompt": "Name an MIT numbered course of study. Give the course number or field.",
+    "answers": [
+      [
+        [
+          "Course 6",
+          "6",
+          "eecs",
+          "electrical engineering and computer science"
+        ],
+        10,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 2",
+          "2",
+          "mechanical engineering"
+        ],
+        10,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 18",
+          "18",
+          "mathematics",
+          "math"
+        ],
+        30,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 8",
+          "8",
+          "physics"
+        ],
+        30,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 7",
+          "7",
+          "biology"
+        ],
+        30,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 14",
+          "14",
+          "economics"
+        ],
+        30,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 16",
+          "16",
+          "aeroastro",
+          "aeronautics and astronautics"
+        ],
+        30,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 4",
+          "4",
+          "architecture"
+        ],
+        60,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 5",
+          "5",
+          "chemistry"
+        ],
+        60,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 3",
+          "3",
+          "materials science and engineering"
+        ],
+        60,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 9",
+          "9",
+          "brain and cognitive sciences"
+        ],
+        60,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 10",
+          "10",
+          "chemical engineering"
+        ],
+        60,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 1",
+          "1",
+          "civil and environmental engineering"
+        ],
+        60,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 11",
+          "11",
+          "urban studies and planning"
+        ],
+        60,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 12",
+          "12",
+          "earth atmospheric and planetary sciences",
+          "eaps"
+        ],
+        85,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 15",
+          "15",
+          "management"
+        ],
+        85,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 17",
+          "17",
+          "political science"
+        ],
+        85,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 20",
+          "20",
+          "biological engineering"
+        ],
+        85,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 21",
+          "21",
+          "humanities"
+        ],
+        85,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 22",
+          "22",
+          "nuclear science and engineering"
+        ],
+        85,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Course 24",
+          "24",
+          "linguistics and philosophy"
+        ],
+        100,
+        {
+          "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/",
+          "views": null,
+          "method": "editorial"
+        }
+      ]
+    ],
+    "source": {
+      "title": "Source for COURSE NUMBERS",
+      "url": "https://mitadmissions.org/discover/the-mit-education/majors-minors/"
+    },
+    "scoring": "Editorial familiarity estimates, not live player counts. Exactly one answer is designated Brass Rat.",
+    "coverage": "The list is a reviewed starting set and may not contain every valid answer."
+  },
+  {
+    "category": "MIT RESEARCH",
+    "prompt": "Name an institute or research center listed in Wikipedia’s MIT research category.",
+    "answers": [
+      [
+        [
+          "Broad Institute",
+          "broad"
+        ],
+        10,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Whitehead Institute",
+          "whitehead"
+        ],
+        10,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Koch Institute for Integrative Cancer Research",
+          "koch institute"
+        ],
+        30,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "McGovern Institute for Brain Research",
+          "mcgovern institute"
+        ],
+        30,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Picower Institute for Learning and Memory",
+          "picower institute"
+        ],
+        30,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MIT Kavli Institute",
+          "kavli institute"
+        ],
+        30,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Abdul Latif Jameel Poverty Action Lab",
+          "j pal",
+          "j-pal"
+        ],
+        60,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Center for Bits and Atoms",
+          "cba"
+        ],
+        60,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MIT Center for Collective Intelligence",
+          "center for collective intelligence"
+        ],
+        60,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MIT Center for Theoretical Physics",
+          "center for theoretical physics"
+        ],
+        60,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MIT Center for International Studies",
+          "center for international studies"
+        ],
+        60,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MIT Center for Information Systems Research",
+          "cisr"
+        ],
+        85,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Institute for Medical Engineering and Science",
+          "imes"
+        ],
+        85,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Ragon Institute",
+          "ragon"
+        ],
+        85,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Center for Biological and Computational Learning",
+          "cbcl"
+        ],
+        85,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Center for Civic Media",
+          "civic media"
+        ],
+        85,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Dibner Institute for the History of Science and Technology",
+          "dibner institute"
+        ],
+        100,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ]
+    ],
+    "source": {
+      "title": "Source for MIT RESEARCH",
+      "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes"
+    },
+    "scoring": "Editorial familiarity estimates, not live player counts. Exactly one answer is designated Brass Rat.",
+    "coverage": "The list is a reviewed starting set and may not contain every valid answer."
+  },
+  {
+    "category": "HACKS 2006",
+    "prompt": "Name something from the Hack Gallery’s record of MIT hacks during 2006.",
+    "answers": [
+      [
+        [
+          "Caltech cannon",
+          "fleming cannon",
+          "cannon"
+        ],
+        10,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "fire truck",
+          "fire engine"
+        ],
+        10,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Batman symbol",
+          "bat signal"
+        ],
+        30,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Triforce",
+          "zelda triforce"
+        ],
+        30,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "VOMIT sign",
+          "vomit"
+        ],
+        60,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Gehry Christmas tree",
+          "stata christmas tree"
+        ],
+        60,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Torino Olympic medal",
+          "olympic medal"
+        ],
+        60,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Huge Ego scoreboard",
+          "huge ego"
+        ],
+        85,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Linux penguins",
+          "peace love linux"
+        ],
+        85,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "giant food replicas",
+          "huge food replicas"
+        ],
+        100,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ]
+    ],
+    "source": {
+      "title": "Source for HACKS 2006",
+      "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html"
+    },
+    "scoring": "Editorial familiarity estimates, not live player counts. Exactly one answer is designated Brass Rat.",
+    "coverage": "The list is a reviewed starting set and may not contain every valid answer."
+  },
+  {
+    "category": "NOBEL HISTORY",
+    "prompt": "Name someone on MIT Physics’ Nobel list who received a Nobel before 1980.",
+    "answers": [
+      [
+        [
+          "Richard Feynman",
+          "feynman",
+          "richard p feynman"
+        ],
+        10,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Steven Weinberg",
+          "weinberg"
+        ],
+        10,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Murray Gell-Mann",
+          "gell mann"
+        ],
+        30,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Samuel Ting",
+          "samuel chao chung ting"
+        ],
+        30,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Burton Richter",
+          "richter"
+        ],
+        30,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "John Robert Schrieffer",
+          "john schrieffer"
+        ],
+        60,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Luis Alvarez",
+          "luis w alvarez"
+        ],
+        60,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Hans Bethe",
+          "hans albrecht bethe"
+        ],
+        60,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Julian Schwinger",
+          "schwinger"
+        ],
+        60,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Charles Townes",
+          "charles hard townes"
+        ],
+        60,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "William Shockley",
+          "william bradford shockley"
+        ],
+        85,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Edward Purcell",
+          "e m purcell"
+        ],
+        85,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Edwin McMillan",
+          "edwin m mcmillan"
+        ],
+        85,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Isidor Rabi",
+          "i i rabi",
+          "isidor isaac rabi"
+        ],
+        85,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "John Van Vleck",
+          "john hasbrouck van vleck"
+        ],
+        100,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ]
+    ],
+    "source": {
+      "title": "Source for NOBEL HISTORY",
+      "url": "https://physics.mit.edu/about-physics/nobel-prize/"
+    },
+    "scoring": "Editorial familiarity estimates, not live player counts. Exactly one answer is designated Brass Rat.",
+    "coverage": "The list is a reviewed starting set and may not contain every valid answer."
+  },
+  {
+    "category": "DOME HACKS 1990–2009",
+    "prompt": "Name a Great Dome hack documented between 1990 and 2009.",
+    "answers": [
+      [
+        [
+          "police car",
+          "campus police car",
+          "police cruiser"
+        ],
+        10,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "fire truck",
+          "fire engine"
+        ],
+        10,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Apollo lunar module",
+          "lunar module",
+          "apollo"
+        ],
+        30,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Wright Flyer",
+          "wright brothers plane"
+        ],
+        30,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "the One Ring",
+          "one ring",
+          "lord of the rings ring"
+        ],
+        60,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "pirate flag"
+        ],
+        60,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Batman symbol",
+          "bat signal",
+          "batman logo"
+        ],
+        60,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "solar powered subway car",
+          "subway car"
+        ],
+        85,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Triforce",
+          "zelda triforce"
+        ],
+        85,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Olympic medal",
+          "torino 2006 medal"
+        ],
+        85,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MOM heart",
+          "mom on the dome"
+        ],
+        100,
+        {
+          "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html",
+          "views": null,
+          "method": "editorial"
+        }
+      ]
+    ],
+    "source": {
+      "title": "Source for DOME HACKS 1990–2009",
+      "url": "https://hacks.mit.edu/Hacks/by_year/chronology.html"
+    },
+    "scoring": "Editorial familiarity estimates, not live player counts. Exactly one answer is designated Brass Rat.",
+    "coverage": "The list is a reviewed starting set and may not contain every valid answer."
+  },
+  {
+    "category": "NOBEL FACULTY",
+    "prompt": "Name a Nobel laureate who served on the MIT Physics faculty, according to MIT Physics.",
+    "answers": [
+      [
+        [
+          "Rainer Weiss",
+          "weiss"
+        ],
+        10,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Wolfgang Ketterle",
+          "ketterle"
+        ],
+        10,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Frank Wilczek",
+          "wilczek"
+        ],
+        30,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Steven Weinberg",
+          "weinberg"
+        ],
+        60,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Samuel Ting",
+          "samuel chao chung ting"
+        ],
+        60,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Clifford Shull",
+          "clifford g shull"
+        ],
+        60,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Jerome Friedman",
+          "jerome i friedman"
+        ],
+        85,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Henry Kendall",
+          "henry w kendall"
+        ],
+        85,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Charles Townes",
+          "charles hard townes"
+        ],
+        100,
+        {
+          "url": "https://physics.mit.edu/about-physics/nobel-prize/",
+          "views": null,
+          "method": "editorial"
+        }
+      ]
+    ],
+    "source": {
+      "title": "Source for NOBEL FACULTY",
+      "url": "https://physics.mit.edu/about-physics/nobel-prize/"
+    },
+    "scoring": "Editorial familiarity estimates, not live player counts. Exactly one answer is designated Brass Rat.",
+    "coverage": "The list is a reviewed starting set and may not contain every valid answer."
+  },
+  {
+    "category": "CENTRAL CAMPUS",
+    "prompt": "Name a named MIT facility in a numbered building from 1 through 39.",
+    "answers": [
+      [
+        [
+          "Stata Center",
+          "stata",
+          "building 32"
+        ],
+        10,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Rogers Building",
+          "building 7"
+        ],
+        10,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Maclaurin Buildings",
+          "maclaurin"
+        ],
+        30,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Dreyfus Building",
+          "dreyfus"
+        ],
+        30,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Bush Building",
+          "vannevar bush building"
+        ],
+        60,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Compton Laboratories",
+          "compton labs"
+        ],
+        60,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Guggenheim Aeronautical Laboratory",
+          "guggenheim lab"
+        ],
+        60,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Dorrance Building",
+          "dorrance"
+        ],
+        60,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Fairchild Building",
+          "fairchild"
+        ],
+        85,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "McNair Building",
+          "mcnair"
+        ],
+        85,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "The Simons Building",
+          "simons building"
+        ],
+        85,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Wright Brothers Wind Tunnel",
+          "wright brothers tunnel"
+        ],
+        100,
+        {
+          "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf",
+          "views": null,
+          "method": "editorial"
+        }
+      ]
+    ],
+    "source": {
+      "title": "Source for CENTRAL CAMPUS",
+      "url": "https://web.mit.edu/facilities/maps/campusmap_index.pdf"
+    },
+    "scoring": "Editorial familiarity estimates, not live player counts. Exactly one answer is designated Brass Rat.",
+    "coverage": "The list is a reviewed starting set and may not contain every valid answer."
+  },
+  {
+    "category": "TECHX AND SIPB",
+    "prompt": "Name a group, event, or program associated with TechX or SIPB in MIT’s student-life history.",
+    "answers": [
+      [
+        [
+          "HackMIT"
+        ],
+        10,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Student Information Processing Board",
+          "sipb"
+        ],
+        10,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "TechX"
+        ],
+        30,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MakeMIT"
+        ],
+        60,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Blueprint"
+        ],
+        60,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "xFair"
+        ],
+        85,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "THINK"
+        ],
+        85,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "ProjX"
+        ],
+        100,
+        {
+          "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT",
+          "views": null,
+          "method": "editorial"
+        }
+      ]
+    ],
+    "source": {
+      "title": "Source for TECHX AND SIPB",
+      "url": "https://en.wikipedia.org/wiki/Traditions_and_student_activities_at_MIT"
+    },
+    "scoring": "Editorial familiarity estimates, not live player counts. Exactly one answer is designated Brass Rat.",
+    "coverage": "The list is a reviewed starting set and may not contain every valid answer."
+  },
+  {
+    "category": "MIT INSTITUTES",
+    "prompt": "Name an MIT-related research center whose name includes “Institute”.",
+    "answers": [
+      [
+        [
+          "Broad Institute",
+          "broad"
+        ],
+        10,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Whitehead Institute",
+          "whitehead"
+        ],
+        10,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Koch Institute for Integrative Cancer Research",
+          "koch institute"
+        ],
+        30,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "McGovern Institute for Brain Research",
+          "mcgovern institute"
+        ],
+        60,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Picower Institute for Learning and Memory",
+          "picower institute"
+        ],
+        60,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "MIT Kavli Institute",
+          "kavli institute"
+        ],
+        60,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Institute for Medical Engineering and Science",
+          "imes"
+        ],
+        85,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Ragon Institute",
+          "ragon"
+        ],
+        85,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ],
+      [
+        [
+          "Dibner Institute for the History of Science and Technology",
+          "dibner institute"
+        ],
+        100,
+        {
+          "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes",
+          "views": null,
+          "method": "editorial"
+        }
+      ]
+    ],
+    "source": {
+      "title": "Source for MIT INSTITUTES",
+      "url": "https://en.wikipedia.org/wiki/Category:Massachusetts_Institute_of_Technology_research_institutes"
+    },
+    "scoring": "Editorial familiarity estimates, not live player counts. Exactly one answer is designated Brass Rat.",
+    "coverage": "The list is a reviewed starting set and may not contain every valid answer."
+  }
+]

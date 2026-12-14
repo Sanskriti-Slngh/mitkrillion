@@ -1,0 +1,809 @@
+import collections
+import datetime as dt
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import answer_stats
+import community
+import profiles
+import corpus as corpus_module
+import families
+import game
+import generate_daily as gen
+import ops
+import ratelimit
+import server
+import sources
+
+
+class FakeSources:
+    """Offline stand-in for sources.Sources with enough material for two months of packs."""
+
+    def __init__(self):
+        self.pageview_calls = 0
+
+    def hacks(self):
+        rows = []
+        for year in range(1990, 2027):
+            for i in range(9):
+                text = f'Hack {year} number {i}' + (' on the Great Dome' if i == 0 else '')
+                rows.append({'year': year, 'title': f'Gizmo{year}x{i}', 'text': text,
+                             'url': f'https://hacks.mit.edu/Hacks/by_year/{year}/h{i}/', 'slug': f'{year}/h{i}'})
+        return rows
+
+    def hack_best_of(self):
+        return {'https://hacks.mit.edu/Hacks/by_year/1995/h3/'}
+
+    def hack_locations(self):
+        return {}
+
+    def hack_article_text(self):
+        return ''
+
+    def club_filters(self):
+        return {str(c): f'Category {c}' for c in range(20)}, {'80760': 'FSILG'}
+
+    def clubs(self, category=None, group_type=None):
+        key = category or group_type
+        url = f'https://engage.mit.edu/club_signup?view=all&k={key}'
+        return url, [(f'{key}{i:03d}', f'Group {key} {chr(65 + i)}{chr(65 + i)}', 'ASA') for i in range(12)]
+
+    def resolve_titles(self, titles):
+        return {t: None for t in titles}
+
+    def wiki_mentions(self, phrase):
+        return sum(map(ord, phrase)) % 50
+
+    def mit_people(self):
+        people = {}
+        for i in range(400):
+            award = ['Q185667', 'Q1543268', 'Q737051', 'Q38104', 'Q1316544'][i % 5]
+            people[f'Q{1000 + i}'] = {'awards': {award: {'alum' if i % 2 else 'staff'}}, 'occupations': {['Q11631', 'Q82955', 'Q36180'][i % 3]},
+                                      'countries': {'Q668': 'India'} if i % 7 == 0 else {}, 'label': f'Person Name{i}',
+                                      'article': f'Person Name{i}', 'sitelinks': i % 40, 'birth': 1900 + i % 100}
+        return people
+
+    def mit_founded_companies(self):
+        return {f'Q{9000 + i}': {'label': f'Company {i}', 'sitelinks': i, 'article': f'Company {i}'} for i in range(12)}
+
+    def pageviews(self, titles, day):
+        self.pageview_calls += 1
+        return {t: 1000 + sum(map(ord, t)) for t in titles}
+
+    def category_pages(self, category):
+        return [f'{category} topic {i}' for i in range(9)]
+
+    def article_links(self, title):
+        return [f'MIT tradition {i}' for i in range(9)]
+
+    def greek_sections(self):
+        lines = '\n'.join(f"* '''{{{{lang|grc|ΧΦ}}}}''' - [[Frat {i}]], 1900 (NIC)" for i in range(9))
+        return {'Active fraternity chapters': lines}
+
+    def news(self):
+        items = []
+        for d in range(120):
+            date = (dt.date(2026, 12, 1) + dt.timedelta(days=d)).isoformat()
+            items.append({'title': 'Story', 'link': f'https://news.mit.edu/{d}', 'date': date,
+                          'tags': [f'Topic {d % 11}', f'Topic {(d * 3) % 13}', f'Department of Thing {d % 9}', 'Research']})
+        return items
+
+    def catalog(self, course):
+        return {f'Undergraduate Subjects {course}': [(f'{course}.{100 + i}', f'Subject {course} {i}') for i in range(10)]}
+
+    def catalog_subjects(self, course):
+        return [{'code': f'{course}.{100 + i}', 'title': f'Subject {course} {i}', 'section': 'Undergraduate', 'level': 'U' if i < 6 else 'G',
+                 'instructors': f'Fall: {chr(65 + i)}. Teacher{course}x{i}; Spring: Staff', 'prereqs': [f'{course}.100'] if i else []}
+                for i in range(10)]
+
+    def residences(self):
+        return [(f'Dorm {name} House', f'https://housing.mit.edu/residences/{name.lower()}') for name in FAKE_DORMS]
+
+    def dining_locations(self):
+        return 'https://studentlife.mit.edu/dining/dining-locations/', [f'Cafe {name}' for name in FAKE_DORMS] + ['Contact info']
+
+    def gir_requirements(self):
+        return ('https://catalog.mit.edu/mit/undergraduate-education/general-institute-requirements/',
+                {'Physics': ['8.100', '8.101'], 'Mathematics': ['18.100', '18.101']},
+                ['Humanities, Arts, and Social Sciences (HASS)', 'Restricted Electives in Science and Technology (REST)',
+                 'Laboratory Requirement', 'Swimming requirement'])
+
+    def library_locations(self):
+        return 'https://libraries.mit.edu/locations/', ['Barker Library', 'Hayden Library']
+
+    def corpus(self):
+        if not hasattr(self, '_corpus'):
+            self._corpus = corpus_module.Corpus(docs=fake_blog_posts())
+        return self._corpus
+
+
+FAKE_DORMS = ['Alder', 'Birch', 'Cedar', 'Dogwood', 'Elm', 'Fir', 'Gum', 'Hazel', 'Ivy']
+
+
+def fake_blog_posts():
+    """30 student posts. The k-th name of each list is mentioned in fewer posts the larger k is,
+    so every list has a few common answers and a long tail."""
+    lists = [[f'Group {key} {chr(65 + i)}{chr(65 + i)}' for i in range(12)] for key in [str(c) for c in range(20)] + ['80760']]
+    lists.append([f'Professor Teacher{c}x{i}' for c in families.COURSE_NAMES for i in range(10)][::10])
+    lists += [[f'Professor Teacher{c}x{i}' for i in range(10)] for c in families.COURSE_NAMES]
+    lists += [[f'Subject {c} {i}' for i in range(10)] for c in families.COURSE_NAMES]
+    lists.append([f'Dorm {n} House' for n in FAKE_DORMS])
+    lists.append([f'Cafe {n}' for n in FAKE_DORMS])
+    lists.append([f'studying in Dorm {n} House' for n in FAKE_DORMS] + ['studying in the banana lounge'] * 3)
+    docs = []
+    for j in range(30):
+        words = [name for names in lists for k, name in enumerate(names) if k <= j % 12]
+        docs.append({'id': j, 'date': '2026-01-01', 'title': f'Post {j}', 'text': ' . '.join(words)})
+    return docs
+
+
+class DailyPackTests(unittest.TestCase):
+    def setUp(self):
+        self.day = dt.date(2026, 12, 14)
+        self.src = FakeSources()
+
+    def pack(self, day=None, history=(), stats=None):
+        return gen.build_pack(day or self.day, src=self.src, history=list(history), stats=stats or {}, extra_aliases={}, log=lambda m: None)
+
+    def test_questions_never_repeat_and_days_stay_mostly_everyday(self):
+        history, ids, prompts, ran_out = [], set(), set(), None
+        for offset in range(90):
+            day = self.day + dt.timedelta(days=offset)
+            fresh = gen.fresh_specs(families.all_specs(self.src, day, log=lambda m: None), history)
+            topics = {gen.topic(s) for specs in fresh.values() for s in specs if s.depth == 'everyday'}
+            try:
+                pack = self.pack(day, history)
+            except gen.OutOfQuestions:  # refuses rather than reusing anything
+                ran_out = offset
+                break
+            gen.validate_pack(pack, day)
+            everyday = [q for q in pack['questions'] if q['depth'] == 'everyday']
+            self.assertGreaterEqual(len(everyday), min(gen.EVERYDAY_PER_DAY, len(topics)))
+            for q in pack['questions']:
+                self.assertNotIn(q['id'], ids)
+                self.assertNotIn(q['prompt'], prompts)
+                ids.add(q['id'])
+                prompts.add(q['prompt'])
+                history.append((day.isoformat(), q))
+        self.assertGreater(ran_out or 90, 10)
+
+    def test_paraphrased_prompt_counts_as_a_repeat(self):
+        self.assertTrue(gen.similar(gen.prompt_words('Name an MIT dorm.'), gen.prompt_words('Name a dorm at MIT')))
+        self.assertFalse(gen.similar(gen.prompt_words('Name an MIT dorm.'), gen.prompt_words('Name an MIT grad dorm.')))
+
+    def test_approved_proposals_only_use_sourced_answers(self):
+        specs = families.all_specs(self.src, self.day, log=lambda m: None)
+        dorms = next(s for s in specs['lore'] if s.id == 'campus:dorms')
+        keys = [e.key for e in dorms.entries[:8]] + ['place:made up hall']
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'approved.json'
+            path.write_text(json.dumps([{'id': 'llm:test', 'pool': 'places', 'family': 'lore', 'prompt': 'Name a tree-named dorm.',
+                                         'answers': keys, 'aliases': {keys[0]: ['Alder']}}]))
+            [spec] = families.proposal_specs(specs, path)
+        self.assertEqual([e.key for e in spec.entries], keys[:8])  # the invented answer is dropped
+        self.assertIn('Alder', spec.entries[0].aliases)
+
+    def test_everyday_questions_spread_across_topics(self):
+        pack = self.pack()
+        everyday = [q for q in pack['questions'] if q['depth'] == 'everyday']
+        self.assertEqual(len(everyday), gen.EVERYDAY_PER_DAY)
+        courses = [q for q in everyday if q['id'].startswith('course:')]
+        clubs = [q for q in everyday if q['id'].startswith('clubs:cat:')]
+        self.assertLessEqual(len(courses), 1)
+        self.assertLessEqual(len(clubs), 1)
+
+    def test_depth_is_measured_from_student_posts(self):
+        specs = families.all_specs(self.src, self.day, log=lambda m: None)
+        depth = {s.id: s.depth for f in specs.values() for s in f}
+        self.assertEqual(depth['campus:dorms'], 'everyday')        # students write about dorms
+        self.assertEqual(depth['course:6:professors'], 'everyday')
+        self.assertEqual(depth['hacks:theme:dome'] if 'hacks:theme:dome' in depth else 'deep', 'deep')
+        self.assertTrue(all(d == 'deep' for i, d in depth.items() if i.startswith(('wd:', 'news:'))))
+
+    def test_common_answers_score_least_and_one_brass_rat(self):
+        for q in self.pack()['questions']:
+            points = [a[1] for a in q['answers']]
+            self.assertEqual(points, sorted(points))
+            self.assertEqual(points.count(100), 1)
+
+    def test_most_mentioned_answers_score_least(self):
+        spec = self.spec('campus:dorms')
+        q = families.build_question(spec, self.src, self.day, {})
+        mentions = {e.key: e.familiarity for e in spec.entries}
+        common = [mentions[a[2]['id']] for a in q['answers'] if a[1] < 85]
+        self.assertEqual(common, sorted(common, reverse=True))
+        self.assertIn('student blog post', q['answers'][0][2]['detail'])
+
+    def test_brass_rat_is_rare_but_known_by_some(self):
+        spec = self.spec('campus:dorms')
+        for e, posts in zip(spec.entries, [40, 30, 25, 20, 15, 10, 6, 3, 0]):
+            e.familiarity = posts
+        q = families.build_question(spec, self.src, self.day, {})
+        brass = q['answers'][-1]
+        self.assertEqual(brass[1], 100)
+        self.assertEqual(brass[0][0], 'Dorm Hazel House')       # 3 posts: rare, but some students know it
+        self.assertEqual(q['answers'][-2][0][0], 'Dorm Ivy House')  # never mentioned: a deep cut, not the gem
+        self.assertEqual(q['answers'][-2][1], 85)
+
+    def spec(self, spec_id):
+        specs = families.all_specs(self.src, self.day, log=lambda m: None)
+        return next(s for f in specs.values() for s in f if s.id == spec_id)
+
+    def test_overlapping_question_is_not_reused(self):
+        pack = self.pack()
+        spec_ids = {q['id'] for q in pack['questions']}
+        history = [(self.day.isoformat(), q) for q in pack['questions']]
+        specs = families.all_specs(self.src, self.day, log=lambda m: None)
+        fresh = gen.fresh_specs(specs, history)
+        for family_specs in fresh.values():
+            for spec in family_specs:
+                self.assertNotIn(spec.id, spec_ids)
+        renamed = dict(pack['questions'][0], id='renamed', prompt='A brand new wording')
+        self.assertTrue(any(families.overlap(s, families.fingerprints(renamed)) > 0.5 for f in specs.values() for s in f))
+
+    def test_player_statistics_reorder_answers(self):
+        spec = self.spec('campus:dorms')
+        last = spec.entries[-1].key
+        stats = {last: {'offered': 100, 'picked': 90}}
+        for e in spec.entries[:-1]:
+            stats[e.key] = {'offered': 100, 'picked': 1}
+        q = families.build_question(spec, self.src, self.day, stats)
+        self.assertEqual(q['answers'][0][2]['id'], last)
+        self.assertEqual(q['answers'][0][1], 10)
+        self.assertEqual(q['answers'][0][2]['method'], 'player-stats')
+
+    def test_invalid_tier_order_or_ambiguous_alias_cannot_publish(self):
+        pack = self.pack()
+        pack['questions'][0]['answers'][0][1] = 100
+        with self.assertRaises(ValueError):
+            gen.validate_pack(pack, self.day)
+        pack = self.pack()
+        pack['questions'][0]['answers'][1][0].append(pack['questions'][0]['answers'][0][0][0])
+        with self.assertRaisesRegex(ValueError, 'Ambiguous'):
+            gen.validate_pack(pack, self.day)
+
+    def test_published_pack_is_immutable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = gen.write_pack(self.pack(), self.day, Path(directory))
+            original = path.read_text()
+            with self.assertRaises(FileExistsError):
+                gen.write_pack(self.pack(), self.day, Path(directory))
+            self.assertEqual(path.read_text(), original)
+
+    def test_failed_source_only_removes_its_family(self):
+        class Broken(FakeSources):
+            def mit_people(self):
+                raise OSError('wikidata down')
+        pack = gen.build_pack(self.day, src=Broken(), history=[], stats={}, extra_aliases={}, log=lambda m: None)
+        self.assertEqual(len(pack['questions']), 7)
+        self.assertFalse(any(q['id'].startswith('wd:') for q in pack['questions']))
+
+    def test_outage_freezes_valid_shared_starter(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(gen, 'PACKS', Path(directory)), \
+                patch.object(gen, 'build_pack', side_effect=OSError('offline')):
+            first = server.get_pack(self.day)
+            second = server.get_pack(self.day)
+            self.assertEqual(first, second)
+            self.assertEqual(first['kind'], 'starter')
+
+
+class ParserTests(unittest.TestCase):
+    def test_catalog_parser_extracts_numbers_titles_and_sections(self):
+        parser = sources.CatalogParser('6')
+        parser.feed('<h2 class="sectionhead">Robotics</h2><h4 class="courseblocktitle"><span><strong>6.4200[J] Robotics: Science and Systems</strong></span></h4><h4 class="courseblocktitle"><strong>8.01 Not Course Six</strong></h4>')
+        self.assertEqual(parser.sections['Robotics'], [('6.4200', 'Robotics: Science and Systems')])
+
+    def test_catalog_parser_reads_level_instructors_and_prerequisites(self):
+        parser = sources.CatalogParser('6')
+        parser.feed('<h2 class="sectionhead">Algorithms</h2><div class="courseblock"><h4 class="courseblocktitle"><strong>6.1210 Introduction to Algorithms</strong></h4>'
+                    '<p class="courseblockextra"><span class="courseblockprereq">Prereq: <a href="#">6.1200</a> and <a>6.100A</a>; Physics I (GIR)</span>'
+                    '<br/><span class="courseblockterms">U (Fall, Spring)</span></p>'
+                    '<p class="courseblockinstructors seemore"><span><i>Fall: E. D. Demaine; Spring: J. Solomon, Staff</i></span></p></div>')
+        subject = parser.subjects[0]
+        self.assertEqual(subject['level'], 'U')
+        self.assertEqual(subject['prereqs'], ['6.1200', '6.100A', '8.01'])
+        self.assertEqual(families.parse_instructors(subject['instructors']), [('E. D.', 'Demaine'), ('J.', 'Solomon')])
+        self.assertIn('Demaine', families.instructor_aliases('E. D.', 'Demaine'))
+
+    def test_old_course_6_numbers_still_count(self):
+        class Six(FakeSources):
+            def catalog_subjects(self, course):
+                rows = super().catalog_subjects(course)
+                if course == '6':
+                    rows[0] = dict(rows[0], code='6.1210', title='Introduction to Algorithms')
+                return rows
+        spec = next(s for s in families.course_specs(Six(), dt.date(2026, 12, 14)) if s.id == 'course:6:classes')
+        entry = next(e for e in spec.entries if e.key == 'subject:6.1210')
+        self.assertIn('6.006', entry.aliases)
+
+    def test_corpus_counts_distinctive_phrases_only(self):
+        c = corpus_module.Corpus(docs=[{'id': 1, 'title': '', 'text': 'Pset night in Baker House, then 6.006 at a bell tower.'},
+                                       {'id': 2, 'title': '', 'text': 'Baker made bread.'}])
+        self.assertEqual(c.familiarity(['Baker House', 'baker']), 1)  # plain "baker" is an ordinary word
+        self.assertEqual(c.familiarity(['6.1210', '6.006']), 1)
+        self.assertEqual(c.familiarity(['A. Bell', 'Professor Bell']), 0)  # "a bell" is not the professor
+
+    def test_hack_chronology(self):
+        page = ('<a name="2003"></a><h2>2003</h2><ul><li>\n<a href="https://hacks.mit.edu/Hacks/by_year/2003/mom/">Mom on the Dome</a> for Mother\'s Day </li>'
+                '<li>Counterputz hack issue</li></ul><hr>')
+        rows = sources.parse_hacks(page)
+        self.assertEqual(rows[0]['title'], 'Mom on the Dome')
+        self.assertEqual(rows[0]['slug'], '2003/mom')
+        self.assertEqual(rows[1]['url'], 'https://hacks.mit.edu/Hacks/by_year/chronology.html')
+        self.assertIn('mom', families.hack_aliases(rows[0]))
+
+    def test_engage_listing(self):
+        page = ('<li class="list-group-item"><input type="checkbox" name="clubs" value="52604" /><h2 class="media-heading header-cg--h4">'
+                '<a href="x"> Active Minds at MIT </a></h2><p class="h5 media-heading grey-element"> ASA Student Organization </p></li>')
+        self.assertEqual(sources.parse_engage(page), [('52604', 'Active Minds at MIT', 'ASA Student Organization')])
+        self.assertIn('Active Minds', families.club_aliases('Active Minds at MIT'))
+
+    def test_greek_line_with_nickname_and_letters(self):
+        line = ("* '''{{lang|grc|ΦΚΣ}}''' - [[Phi Kappa Sigma]], 1903 (NIC)<ref>x</ref>{{Efn|MIT's chapter, also known as "
+                '"Skullhouse", is located at 530 Beacon Street.}}')
+        name, wiki, aliases = families.parse_greek_line(line)
+        self.assertEqual((name, wiki), ('Phi Kappa Sigma', 'Phi Kappa Sigma'))
+        self.assertIn('Skullhouse', aliases)
+        self.assertIsNone(families.parse_greek_line("* '''National fraternity key societies''' - There are dozens"))
+
+    def test_people_aliases_include_surname(self):
+        aliases = families.person_aliases('George F. Smoot', 'George Smoot')
+        self.assertIn('Smoot', aliases)
+        self.assertIn('George Smoot', aliases)
+
+    def test_news_splits_topics_and_units(self):
+        specs = families.news_specs(FakeSources(), dt.date(2026, 12, 20))
+        kinds = {s.id.split(':')[1]: s for s in specs}
+        self.assertTrue(all('Department' in e.aliases[0] for e in kinds['units'].entries))
+        self.assertFalse(any(e.aliases[0] == 'Research' for e in kinds['topics'].entries))
+
+
+class AnswerLogTests(unittest.TestCase):
+    def setUp(self):
+        self.day = dt.date(2026, 12, 14)
+        self.pack = gen.build_pack(self.day, src=FakeSources(), history=[], stats={}, extra_aliases={}, log=lambda m: None)
+
+    def test_leaderboard_counts_each_player_once_and_ranks_ties(self):
+        with tempfile.TemporaryDirectory() as d:
+            for pid, name, rounds in [('player-aaaa', 'Ellen', [100] * 7), ('player-bbbb', 'Tim <b>', [10] * 7),
+                                      ('player-cccc', 'Kofi', [10] * 7), ('player-aaaa', 'Ellen again', [0] * 7)]:
+                answer_stats.record_score(self.pack, rounds, d, player_id=pid, name=name)
+            board = answer_stats.leaderboard(self.pack, player_id='player-cccc', stats_dir=d)
+            curve = answer_stats.score_distribution(self.pack, d)
+        real = [(r['rank'], r['name'], r['score']) for r in board['top'] if not r['name'].startswith('Anonymous')]
+        self.assertEqual(real[0], (1, 'Ellen', 700))                     # the replay did not count
+        self.assertEqual({r[1] for r in real}, {'Ellen', 'Tim b', 'Kofi'})
+        tied = [r for r in board['top'] if r['name'] in ('Tim b', 'Kofi')]
+        self.assertEqual(tied[0]['rank'], tied[1]['rank'])                # ties share a rank
+        self.assertEqual(board['players'], 5)                             # two anonymous players fill the top five
+        self.assertEqual(board['you']['name'], 'Kofi')
+        self.assertEqual(curve['count'], 3)
+        with self.assertRaises(ValueError):
+            answer_stats.record_score(self.pack, [10] * 7, player_id='../../etc')
+
+    def test_filler_names_never_repeat_a_real_players_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            answer_stats.record_score(self.pack, [10] * 7, d, player_id='player-aaaa', name='')   # no name: the default
+            names = [r['name'] for r in answer_stats.leaderboard(self.pack, stats_dir=d)['top']]
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_anonymous_players_fill_the_board_until_five_real_players(self):
+        with tempfile.TemporaryDirectory() as d:
+            empty = answer_stats.leaderboard(self.pack, stats_dir=d)
+            for n in range(5):
+                answer_stats.record_score(self.pack, [10] * 7, d, player_id=f'player-{n:04d}', name=f'Real {n}')
+            full = answer_stats.leaderboard(self.pack, stats_dir=d)
+        self.assertEqual(len(empty['top']), 5)
+        scores = [r['score'] for r in empty['top']]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        self.assertFalse(any(r['name'].startswith('Anonymous') for r in full['top']))
+
+    def test_expected_curve_exists_before_anyone_plays(self):
+        curve = answer_stats.expected_scores(self.pack, {})
+        self.assertAlmostEqual(sum(curve.values()), 1.0, places=6)
+        mean = sum(score * p for score, p in curve.items())
+        self.assertTrue(0 < mean < 700)
+        self.assertGreater(curve.get(0, 0), 0)                   # everyone can miss every round, rarely
+
+    def test_private_files_are_not_served(self):
+        handler = server.Handler.__new__(server.Handler)
+        handler.directory = str(server.ROOT)
+        for path in ('/data/stats/misses.jsonl', '/data/./stats/answers.json', '/data/cache/ab/x', '/server.py', '/data/%73tats/x',
+                     '/.env', '/%2eenv', '/.gitignore', '/README.md', '/data/packs-v2/2026-12-14.json', '/data/profiles/secret.key',
+                     '/assets/../.env', '/assets/', '/data/', '/__pycache__/server.cpython-314.pyc'):
+            self.assertTrue(handler.translate_path(path).endswith('__not_found__'), path)
+        for path, name in (('/', 'index.html'), ('/app.js', 'app.js'), ('/styles.css', 'styles.css'), ('/assets/beaver.svg', 'beaver.svg'),
+                           ('/index.html?rank=2', 'index.html')):
+            self.assertTrue(handler.translate_path(path).endswith(name), path)
+
+
+if __name__ == '__main__':
+    unittest.main()
+
+
+class CommunityTests(unittest.TestCase):
+    def setUp(self):
+        self.day = dt.date(2026, 12, 14)
+        self.src = FakeSources()
+        self.pack = gen.build_pack(self.day, src=self.src, history=[], stats={}, extra_aliases={}, log=lambda m: None)
+        self.dir = tempfile.TemporaryDirectory()
+        self.stats, self.community = Path(self.dir.name) / 'stats', Path(self.dir.name) / 'community'
+        for n in range(6):
+            answer_stats.record_score(self.pack, [10] * 7, self.stats, player_id=f'player-{n:04d}', name=f'P{n}')
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def act(self, action, player, **body):
+        payload = json.dumps(dict({'date': self.day.isoformat(), 'packId': self.pack['id'], 'playerId': player, 'index': 0}, **body))
+        with patch.object(server, 'get_pack', return_value=self.pack):
+            return server.community_action(payload, action, self.day, self.stats, self.community)
+
+    def test_only_finished_players_can_suggest_and_rules_hold(self):
+        status, reply = self.act('suggest', 'player-nobody', text='Banana Lounge')
+        self.assertEqual(status, 403)
+        status, reply = self.act('suggest', 'player-0000', text='  Banana   Lounge <script> ')
+        self.assertEqual(status, 200)
+        [row] = reply['suggestions']
+        self.assertEqual((row['text'], row['mine']), ('Banana Lounge script', True))
+        listed = self.pack['questions'][0]['answers'][0][0][0]
+        status, reply = self.act('suggest', 'player-0001', text=listed)
+        self.assertEqual(status, 422)
+        self.assertIn('Already on the list', reply['message'])
+        status, reply = self.act('vote', 'player-0000', id=row['id'], vote=1)
+        self.assertEqual(status, 422)                       # not on your own suggestion
+        status, reply = self.act('suggest', 'player-0002', text='banana lounge script')
+        self.assertEqual(reply['suggestions'][0]['up'], 1)  # a duplicate suggestion counts as an upvote
+        self.act('vote', 'player-0003', id=row['id'], vote=1)
+        self.act('vote', 'player-0003', id=row['id'], vote=-1)  # changing a vote replaces it
+        status, reply = self.act('vote', 'player-0003', id=row['id'], vote=-1)
+        self.assertEqual((reply['suggestions'][0]['up'], reply['suggestions'][0]['down']), (1, 1))
+
+    def test_three_upvotes_promote_answers_and_aliases(self):
+        question = self.pack['questions'][0]
+        listed = question['answers'][1][0][0]
+        _, new = self.act('suggest', 'player-0000', text='Totally New Answer')
+        _, near = self.act('suggest', 'player-0000', text=listed + 's')        # a spelling of a listed answer
+        _, weak = self.act('suggest', 'player-0000', text='Only Two Votes')
+        _, wrong = self.act('suggest', 'player-0000', text='Does Not Fit')
+        ids = {r['text']: r['id'] for r in wrong['suggestions']}
+        for voter in ('player-0001', 'player-0002', 'player-0003'):
+            for text in ('Totally New Answer', listed + 's', 'Does Not Fit'):
+                self.act('vote', voter, id=ids[text], vote=1)
+        for voter in ('player-0001', 'player-0002'):
+            self.act('vote', voter, id=ids['Only Two Votes'], vote=1)
+        promoted = community.promote(self.day.isoformat(), pack=self.pack, src=self.src, community_dir=self.community,
+                                     log=lambda m: None, check=lambda prompt, text, log: text != 'Does Not Fit')
+        self.assertEqual({(p['text'], p['as']) for p in promoted}, {('Totally New Answer', 'answer'), (listed + 's', 'alias')})
+        answers = community.load_answers(self.community)[question['id']]
+        self.assertEqual(answers[0]['upvotes'], 3)
+        aliases = json.loads((self.community / 'aliases.json').read_text())
+        self.assertIn(listed + 's', aliases[answer_stats.answer_key(question['answers'][1])])
+        self.assertEqual(community.promote(self.day.isoformat(), pack=self.pack, community_dir=self.community, log=lambda m: None,
+                                           check=None), [])  # each day is promoted once
+        specs = families.all_specs(self.src, self.day, log=lambda m: None)
+        with patch.object(families, 'COMMUNITY_ANSWERS', self.community / 'answers.json'):
+            families.add_community_answers(specs)
+        spec = next(s for ss in specs.values() for s in ss if s.id == question['id'])
+        self.assertIn('community:totally new answer', [e.key for e in spec.entries])
+
+
+class ProfileTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.base = Path(self.dir.name)
+        self.sent = []
+        self.send = lambda email, code: self.sent.append((email, code))
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def verified(self, email='tim@mit.edu', player='player-0001'):
+        profiles.start(email, self.base, sender=self.send)
+        return profiles.verify(email, self.sent[-1][1], player, self.base)[0]
+
+    def test_only_mit_addresses_and_codes_expire_lock_and_rate_limit(self):
+        for bad in ('tim@gmail.com', 'tim@mit.edu.evil.com', 'tim@alum.mit.edu', ''):
+            with self.assertRaises(profiles.ProfileError):
+                profiles.start(bad, self.base, sender=self.send)
+        profiles.start('Tim@MIT.edu', self.base, sender=self.send, now=1000)
+        code = self.sent[-1][1]
+        with self.assertRaises(profiles.ProfileError):
+            profiles.verify('tim@mit.edu', code, base=self.base, now=1000 + profiles.CODE_TTL + 1)   # expired
+        profiles.start('tim@mit.edu', self.base, sender=self.send, now=2000)
+        for _ in range(profiles.MAX_ATTEMPTS):
+            with self.assertRaises(profiles.ProfileError):
+                profiles.verify('tim@mit.edu', '000000' if self.sent[-1][1] != '000000' else '111111', base=self.base, now=2001)
+        with self.assertRaisesRegex(profiles.ProfileError, 'Too many wrong'):
+            profiles.verify('tim@mit.edu', self.sent[-1][1], base=self.base, now=2002)          # locked even with the right code
+        profiles.start('tim@mit.edu', self.base, sender=self.send, now=2003)
+        with self.assertRaisesRegex(profiles.ProfileError, 'Too many codes'):
+            profiles.start('tim@mit.edu', self.base, sender=self.send, now=2004)                  # 3 per hour
+
+    def test_profile_needs_consent_validates_links_and_never_stores_the_email(self):
+        token = self.verified()
+        fields = {'name': 'Tim', 'role': 'undergrad', 'year': '2027', 'course': '6-3', 'dorm': 'Simmons Hall',
+                  'clubs': ['Logarhythms', 'Logarhythms', 'SIPB'], 'socials': {'linkedin': 'linkedin.com/in/tim'}}
+        with self.assertRaisesRegex(profiles.ProfileError, 'agree'):
+            profiles.save(token, fields, base=self.base)
+        with self.assertRaisesRegex(profiles.ProfileError, 'linkedin'):
+            profiles.save(token, dict(fields, consent=True, socials={'linkedin': 'https://evil.example/in/tim'}), base=self.base)
+        saved = profiles.save(token, dict(fields, consent=True), 'player-0002', self.base)
+        self.assertEqual((saved['year'], saved['clubs'], saved['socials']['linkedin'], saved['showSocials']),
+                         (2027, ['Logarhythms', 'SIPB'], 'https://linkedin.com/in/tim', False))
+        self.assertEqual(profiles.get(token, self.base)['course'], '6-3')
+        self.assertEqual(set(profiles.by_player(self.base)), {'player-0001', 'player-0002'})
+        self.assertEqual(profiles.badge(profiles.by_player(self.base)['player-0001']), "Course 6-3 · '27")
+        stored = ''.join(p.read_text() for p in self.base.glob('*.json'))
+        self.assertNotIn('tim@mit.edu', stored.lower())
+
+    def test_public_card_shows_only_what_was_agreed_and_delete_removes_everything(self):
+        token = self.verified('p0@mit.edu', 'player-0000')
+        fields = {'name': 'P0', 'role': 'grad', 'course': '6', 'year': 2027, 'dorm': 'Simmons Hall', 'clubs': ['SIPB'],
+                  'socials': {'github': 'github.com/p0'}, 'consent': True}
+        profiles.save(token, fields, base=self.base)
+        stored = profiles.by_player(self.base)['player-0000']
+        card = profiles.card(stored)
+        self.assertEqual(card, {'name': 'P0', 'role': 'grad', 'year': 2027, 'course': '6', 'dorm': 'Simmons Hall', 'clubs': ['SIPB']})
+        self.assertNotIn('socials', card)                                  # links stay hidden unless shown
+        profiles.save(token, dict(fields, showSocials=True), base=self.base)
+        self.assertEqual(profiles.card(profiles.by_player(self.base)['player-0000'])['socials'], {'github': 'https://github.com/p0'})
+        older = dict(stored, consent=True)                                  # saved under the course-and-year consent
+        self.assertEqual((profiles.public(stored)['consentVersion'], profiles.public(older)['consentVersion']), (2, 1))
+        self.assertEqual(set(profiles.card(older)), {'name', 'role', 'year', 'course'})
+        self.assertEqual(profiles.badge(older), "Course 6 · '27")
+        pack = {'date': '2026-12-14', 'id': 'pack-cards', 'questions': [{'answers': [[['a'], 10]]}] * 7}
+        with tempfile.TemporaryDirectory() as d, patch.object(answer_stats, 'anonymous_players', return_value=[]):
+            answer_stats.record_score(pack, [10] * 7, d, player_id='player-0000', name='P0')
+            board = answer_stats.leaderboard(pack, stats_dir=d, cards={'player-0000': card})
+        self.assertEqual(next(r for r in board['top'] if r['name'] == 'P0')['profile'], card)
+        self.assertNotIn('player-0000', json.dumps(board))                 # player ids never leave the server
+        self.assertTrue(profiles.delete(token, self.base))
+        self.assertNotIn('player-0000', profiles.by_player(self.base))
+        with self.assertRaises(profiles.ProfileError):
+            profiles.get(token, self.base)                      # the session is gone too
+
+    def test_server_profile_routes(self):
+        with patch.object(profiles, 'send_code', lambda email, code: self.sent.append((email, code))):
+            status, reply = server.profile_action('POST', '/api/profile/start', json.dumps({'email': 'tim@mit.edu'}), None, self.base)
+        self.assertEqual(status, 200)
+        status, reply = server.profile_action('POST', '/api/profile/verify',
+                                              json.dumps({'email': 'tim@mit.edu', 'code': self.sent[-1][1], 'playerId': 'player-0001'}), None, self.base)
+        token = reply['token']
+        status, reply = server.profile_action('POST', '/api/profile', json.dumps({'profile': {'name': 'Tim', 'consent': True}}), token, self.base)
+        self.assertEqual((status, reply['profile']['name']), (200, 'Tim'))
+        status, reply = server.profile_action('GET', '/api/profile', '', 'not-a-token', self.base)
+        self.assertEqual(status, 422)
+        status, reply = server.profile_action('DELETE', '/api/profile', '', token, self.base)
+        self.assertEqual(status, 200)
+
+    def test_profile_data_is_not_served(self):
+        self.assertIn('data/profiles', server.PRIVATE_DIRS)
+
+
+HACKS = {'id': 'hacks:test', 'family': 'hacks', 'category': 'MIT HACKS', 'prompt': 'Name an MIT hack.', 'answers': [
+    [['Police car on the Great Dome', 'police car'], 10, {'id': 'hack:1'}],
+    [['Fire truck on the Great Dome', 'fire truck'], 10, {'id': 'hack:2'}],
+    [['Mom on the Dome'], 30, {'id': 'hack:3'}],
+    [['Eye of Sauron on the Green Building'], 60, {'id': 'hack:4'}],
+    [['Counterputz hack issue of a student magazine'], 60, {'id': 'hack:5'}],
+    [['Great Beanie'], 85, {'id': 'hack:6'}],
+    [['Caltech cannon'], 100, {'id': 'hack:7'}]]}
+PROFS = {'id': 'course:6:professors', 'family': 'academics', 'category': 'COURSE 6', 'prompt': 'Name a Course 6 professor.', 'answers': [
+    [['A. Bell', 'Bell'], 10, {'id': 'i:1'}], [['P. Jaillet', 'Jaillet'], 10, {'id': 'i:2'}],
+    [['J. V. Guttag', 'Guttag'], 30, {'id': 'i:3'}], [['E. D. Demaine', 'E. Demaine', 'Demaine'], 60, {'id': 'i:4'}],
+    [['R. Barzilay', 'Barzilay'], 60, {'id': 'i:5'}], [['S. Devadas', 'Devadas'], 85, {'id': 'i:6'}],
+    [['M. Rau', 'Rau'], 100, {'id': 'i:7'}]]}
+GAME_PACK = {'date': '2026-12-14', 'id': 'pack-game', 'kind': 'mit-sourced', 'questions': [HACKS, PROFS] + [HACKS] * 5}
+
+
+class GameTests(unittest.TestCase):
+    """The server keeps the answers, times each round and builds the score."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.stats = self.dir.name
+        self.t = 1_000_000.0
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def start(self, index, player='player-0001'):
+        return game.start_round(GAME_PACK, player, index, self.stats, now=self.t)
+
+    def answer(self, index, text, player='player-0001', **kw):
+        return game.answer(GAME_PACK, player, index, text, name='Tester', stats_dir=self.stats, now=self.t, **kw)
+
+    def test_matching_rules_moved_to_the_server(self):
+        self.assertEqual(game.suggest(HACKS, 'sauron'), 'Eye of Sauron on the Green Building')   # a distinctive word
+        self.assertIsNone(game.suggest(HACKS, 'dome'))                                           # fits several: no guess
+        self.assertEqual(game.suggest(HACKS, 'Great Beanei'), 'Great Beanie')                     # a close spelling
+        self.assertEqual(game.match(PROFS, 'Erik Demaine')[0][0], 'E. D. Demaine')                # full name for initials
+        self.assertEqual(game.match(HACKS, '  POLICE   car! ')[1], 10)
+        self.assertIsNone(game.match(PROFS, 'Erik'))
+        self.assertEqual(game.edit_distance('teh', 'the'), 1)
+
+    def test_nothing_is_revealed_before_its_round(self):
+        public = game.public_pack(GAME_PACK)
+        self.assertEqual(public, {'date': '2026-12-14', 'id': 'pack-game', 'kind': 'mit-sourced', 'rounds': 7})
+        view = self.start(0)
+        self.assertEqual(view['current']['prompt'], 'Name an MIT hack.')
+        self.assertNotIn('answers', json.dumps(view))
+        self.assertFalse(game.finished(GAME_PACK, 'player-0001', self.stats))
+
+    def test_a_full_game_is_scored_by_the_server_and_joins_the_board(self):
+        self.start(0)
+        miss = self.answer(0, 'sauron')
+        self.assertEqual((miss['status'], miss['suggestion']), ('miss', 'Eye of Sauron on the Green Building'))
+        hit = self.answer(0, 'Eye of Sauron on the Green Building')
+        self.assertEqual((hit['status'], hit['points'], hit['total']), ('hit', 60, 60))
+        self.start(1)
+        self.assertEqual(self.answer(1, 'Erik Demaine')['points'], 60)
+        for index in range(2, 7):
+            self.start(index)
+            last = self.answer(index, 'Caltech cannon')
+        self.assertTrue(last['finished'])
+        self.assertEqual(last['total'], 620)
+        board = answer_stats.leaderboard(GAME_PACK, player_id='player-0001', stats_dir=self.stats)
+        self.assertEqual((board['you']['name'], board['you']['score']), ('Tester', 620))
+        self.assertTrue(game.finished(GAME_PACK, 'player-0001', self.stats))
+        with self.assertRaisesRegex(game.GameError, 'already played'):
+            self.start(0)                                               # one game a day
+        stats = answer_stats.load_stats(self.stats)
+        self.assertEqual(stats[answer_stats.answer_key(HACKS['answers'][3])], {'offered': 6, 'picked': 1})   # the test pack asks it six times
+        self.assertIn('sauron', (Path(self.stats) / 'misses.jsonl').read_text())
+
+    def test_the_clock_is_kept_by_the_server(self):
+        self.start(0)
+        self.t += game.PREVIEW_SECONDS + game.ROUND_SECONDS + game.GRACE_SECONDS + 1
+        late = self.answer(0, 'Caltech cannon')
+        self.assertEqual((late['status'], late['rounds'][0]['points']), ('timeout', 0))   # too late: no points
+        again = self.start(1)
+        self.t += 10
+        self.assertEqual(self.start(1)['current']['secondsLeft'], again['current']['secondsLeft'] - 10)  # asking again does not reset the clock
+        with self.assertRaisesRegex(game.GameError, 'another tab'):
+            self.start(3)                                               # no skipping ahead
+        self.assertEqual(self.answer(1, '', timed_out=True)['status'], 'timeout')
+
+    def test_rounds_cannot_be_answered_without_starting_or_out_of_order(self):
+        with self.assertRaises(game.GameError):
+            self.answer(0, 'Caltech cannon')                            # never started
+        self.start(0)
+        self.assertEqual(self.answer(2, 'Caltech cannon')['status'], 'stale')
+        with self.assertRaises(game.GameError):
+            game.start_round(GAME_PACK, '../../etc', 0, self.stats, now=self.t)
+
+    def test_endless_guessing_is_capped(self):
+        self.start(0)
+        for _ in range(game.MAX_MISSES_PER_ROUND):
+            self.answer(0, 'nope nope')
+        with self.assertRaises(game.GameError) as caught:
+            self.answer(0, 'nope nope')
+        self.assertEqual(caught.exception.status, 429)
+
+    def test_server_routes_hide_answers_until_the_game_is_over(self):
+        day = dt.date(2026, 12, 14)
+        body = lambda **kw: json.dumps(dict({'date': day.isoformat(), 'packId': 'pack-game', 'playerId': 'player-0002', 'index': 0}, **kw))
+        with patch.object(server, 'get_pack', return_value=GAME_PACK):
+            self.assertEqual(server.game_action(body(packId='old'), 'start', day, self.stats)[0], 409)
+            self.assertEqual(server.game_action(body(index=9), 'start', day, self.stats)[0], 400)
+            self.assertEqual(server.game_action(body(), 'start', day, self.stats, allow=lambda rule: rule != 'new-game')[0], 429)
+            status, reply = server.game_action(body(), 'start', day, self.stats)
+            self.assertEqual((status, reply['current']['prompt']), (200, 'Name an MIT hack.'))
+            status, reply = server.game_action(body(text='Caltech cannon'), 'answer', day, self.stats)
+            self.assertEqual((status, reply['points']), (200, 100))
+            self.assertEqual(server.game_action(body(index=1), 'start', day, self.stats, allow=lambda rule: rule != 'round')[0], 429)
+        self.assertFalse(hasattr(server, 'record_score'))                # the browser can no longer post a score
+
+
+class LimitTests(unittest.TestCase):
+    def test_limits_per_address_and_overall(self):
+        clock = [0.0]
+        limiter = ratelimit.Limiter({'code-email': (2, 60)}, {'code-email': (3, 3600)}, clock=lambda: clock[0])
+        self.assertEqual([limiter.allow('code-email', 'a') for _ in range(3)], [True, True, False])   # 2 a minute from one address
+        self.assertTrue(limiter.allow('code-email', 'b'))
+        self.assertFalse(limiter.allow('code-email', 'c'))                                           # 3 in all
+        clock[0] = 61
+        self.assertFalse(limiter.allow('code-email', 'a'))                                           # the overall cap still holds
+        clock[0] = 3601
+        self.assertTrue(limiter.allow('code-email', 'a'))
+
+    def test_every_rule_used_by_the_server_exists(self):
+        for rule in list(server.Handler.POST_RULES.values()) + ['api', 'new-game', 'round', 'answer']:
+            self.assertIn(rule, ratelimit.RULES)
+
+
+class SupplyTests(unittest.TestCase):
+    """The next 11 days must always have full packs; the owner hears about it when they do not."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.base = Path(self.dir.name)
+        self.state = self.base / 'state.json'
+        self.mail = []
+        self.patches = [patch.object(ops, 'notify', side_effect=lambda subject, body, log=print: self.mail.append((subject, body)) or True),
+                        patch.object(gen, 'PACKS', self.base / 'packs')]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.dir.cleanup()
+
+    def test_runway_simulates_days_without_building_or_fetching(self):
+        src = FakeSources()
+        specs = families.all_specs(src, dt.date(2026, 12, 15), log=lambda m: None)
+        with patch.object(gen, 'load_history', return_value=[]), patch.object(families, 'build_question', side_effect=AssertionError('no building')):
+            good, notes = gen.runway(dt.date(2026, 12, 15), 3, src=src, specs=specs)
+        self.assertGreaterEqual(good, 1)
+        self.assertEqual(len(notes), max(good, 1) if good == 3 else good + 1)
+
+    def test_short_supply_asks_the_llm_then_sends_an_urgent_email(self):
+        calls = []
+        runway = lambda first, days, src=None, specs=None, log=None: (4, ['2026-12-15: 5 everyday, 2 deep'])
+        good, _ = ops.keep_supply(dt.date(2026, 12, 14), log=lambda m: None, src=object(), runway=runway,
+                                  all_specs=lambda *a, **k: {}, propose=lambda n, log=None, src=None: calls.append(n) or 0,
+                                  has_llm=True, state_path=self.state)
+        self.assertEqual((good, calls), (4, [ops.POOLS_PER_ROUND]))        # one LLM round; nothing came back, so stop
+        subject, body = self.mail[-1]
+        self.assertTrue(subject.startswith('URGENT FAILURE PLEASE FIX: Only 4 of 11 days'))
+        self.assertIn('URGENT FAILURE PLEASE FIX', body)
+        self.assertIn('LLM round 1: 0 new questions approved', body)
+        ops.keep_supply(dt.date(2026, 12, 14), log=lambda m: None, src=object(), runway=runway, all_specs=lambda *a, **k: {},
+                        propose=lambda n, log=None, src=None: 0, has_llm=True, state_path=self.state)
+        self.assertEqual(len(self.mail), 1)                                 # at most one email per problem every 6 hours
+
+    def test_a_full_supply_sends_nothing(self):
+        runway = lambda first, days, src=None, specs=None, log=None: (11, [])
+        ops.keep_supply(dt.date(2026, 12, 14), log=lambda m: None, src=object(), runway=runway, all_specs=lambda *a, **k: {},
+                        propose=lambda *a, **k: self.fail('no LLM needed'), has_llm=True, state_path=self.state)
+        self.assertEqual(self.mail, [])
+
+    def run_at(self, hour, get_pack=None, build=None, supply=None):
+        now = dt.datetime(2026, 12, 14, hour, 0, tzinfo=ops.EASTERN)
+        ops.run(now, get_pack or (lambda day: GAME_PACK), log=lambda m: None, state_path=self.state,
+                build=build or (lambda day, log=None: dict(GAME_PACK, date=day.isoformat())),
+                write=lambda pack, day: (gen.PACKS.mkdir(exist_ok=True), (gen.PACKS / f'{day}.json').write_text(json.dumps(pack))),
+                supply=supply or (lambda today, log=None, state_path=None: (11, [])), promote=lambda log=None: [])
+
+    def test_daily_job_previews_tomorrow_once_and_checks_supply_once(self):
+        checks = []
+        supply = lambda today, log=None, state_path=None: checks.append(today) or (11, [])
+        self.run_at(10, supply=supply)
+        self.assertEqual(self.mail, [])                                    # before 6 pm: no pack for tomorrow yet
+        self.run_at(18, supply=supply)
+        self.run_at(19, supply=supply)
+        self.assertEqual(len(checks), 1)                                   # once a day, even across restarts
+        self.assertEqual(len(self.mail), 1)
+        subject, body = self.mail[0]
+        self.assertEqual(subject, 'MIT Krillion questions for Tue Dec 15')
+        self.assertIn('1. Name an MIT hack.', body)
+        self.assertIn('BRASS RAT (100): Caltech cannon', body)
+        self.assertIn('--date 2026-12-15 --replace', body)
+
+    def test_failures_send_urgent_emails(self):
+        def broken(day, log=None):
+            raise RuntimeError('catalog.mit.edu is down')
+        self.run_at(18, build=broken, get_pack=lambda day: dict(GAME_PACK, kind='starter', reason='Web sources were unavailable.'))
+        subjects = [m[0] for m in self.mail]
+        self.assertIn('URGENT FAILURE PLEASE FIX: Today’s questions fell back to the starter bank', subjects)
+        self.assertIn('URGENT FAILURE PLEASE FIX: Tomorrow’s pack (2026-12-15) could not be built', subjects)
+        self.assertIn('catalog.mit.edu is down', next(b for s, b in self.mail if 'Tomorrow' in s))
+
+    def test_preview_lists_every_tier(self):
+        text = ops.preview_text(dict(GAME_PACK, date='2026-12-15'), {'days': 11, 'checked': '2026-12-14 18:00'})
+        for tier in ('BRASS RAT (100)', 'SENIOR (85)', 'JUNIOR (60)', 'SOPHOMORE (30)', 'FROSH (10)'):
+            self.assertIn(tier, text)
+        self.assertIn('Question supply: 11 of 11 days ready', text)
+
+
+class PrivacyPageTests(unittest.TestCase):
+    def test_privacy_page_is_public_and_says_what_is_kept(self):
+        self.assertIn('privacy.html', server.PUBLIC_FILES)
+        page = (server.ROOT / 'privacy.html').read_text()
+        for words in ('DELETE MY DATA', 'not stored', 'Groq', 'Anyone who taps your name', '{{CONTACT}}'):
+            self.assertIn(words, page)
