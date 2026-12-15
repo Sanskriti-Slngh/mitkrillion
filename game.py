@@ -240,8 +240,11 @@ def answer(pack, player_id, index, text, name=None, timed_out=False, stats_dir=N
             raise GameError('Type an answer first.', 400)
         game['rounds'].append({'answer': text if row else '', 'points': row[1] if row else 0, 'timedOut': row is None,
                                **({'judged': judged['kind']} if row and judged and judged.get('row') is row else {})})
+        seconds = max(0.0, now - game['round']['started'] - PREVIEW_SECONDS)   # from when the answer box opened
         game['round'], game['misses'] = None, 0
-        answer_stats.record(pack, index, 'result', answer=row[0][0] if row else None, stats_dir=stats_dir)
+        by_judge = judged['kind'] if row and judged and judged.get('row') is row else None
+        answer_stats.record(pack, index, 'result', answer=row[0][0] if row else None, stats_dir=stats_dir, judged=by_judge,
+                            points=row[1] if row else 0, seconds=seconds)
         view = _view(pack, game, now)
         _save(pack, data, stats_dir)
         if view['finished']:

@@ -1275,15 +1275,24 @@ GENERATORS = {'people': [people_specs, player_people_specs], 'clubs': [club_spec
               'hacks': [hack_specs], 'news': [news_specs], 'academics': [catalog_specs, course_specs]}
 
 
+# Which questions the game uses. Since 2026-12-15 the owner wants only experience-first questions (discover.py)
+# and questions about players who opted in; the data-first generators (course catalog, Wikidata people, MIT
+# Engage clubs, hacks, campus lore) and the pool-based LLM proposals are switched off but kept, so this can be undone.
+DATA_SOURCE_QUESTIONS = False
+PLAYER_GENERATORS = (player_people_specs, player_club_specs)
+
+
 def all_specs(src, day, log=print):
     """Every candidate spec, grouped by family. A failing source only removes its own family members."""
     specs = collections.defaultdict(list)
     for family, generators in GENERATORS.items():
         for generator in generators:
+            if not DATA_SOURCE_QUESTIONS and generator not in PLAYER_GENERATORS:
+                continue
             try:
                 for spec in generator(src, day):
                     spec.entries = [e for e in spec.entries if e.aliases]
-                    if len(spec.entries) >= 7:
+                    if len(spec.entries) >= MIN_PACK_ANSWERS:
                         specs[spec.family].append(spec)
             except Exception as exc:  # noqa: BLE001 - one broken source must not stop the day
                 log(f'Source for {family} unavailable: {type(exc).__name__}: {exc}')
@@ -1292,7 +1301,7 @@ def all_specs(src, day, log=print):
     except (OSError, ValueError, KeyError) as exc:
         log(f'Community answers unavailable: {exc}')
     try:
-        for spec in proposal_specs(specs):
+        for spec in (proposal_specs(specs) if DATA_SOURCE_QUESTIONS else []):
             specs[spec.family].append(spec)
     except (OSError, ValueError, KeyError) as exc:
         log(f'Approved proposals unavailable: {exc}')
@@ -1363,6 +1372,14 @@ def proposal_specs(specs_by_family, path=None):
 DISCOVERED = Path(__file__).resolve().parent / 'data' / 'proposals' / 'discovered.json'
 
 
+def _checked_against(answer):
+    record = answer.get('verification') or {}
+    source = next((e.get('source') for e in record.get('evidence', []) if e.get('source')), None)
+    if source:
+        return f'Checked against {"its Wikipedia article" if source == "Wikipedia" else source}'
+    return 'Checked against student writing' if 'mitadmissions' in answer.get('url', '') else 'Checked against Wikipedia'
+
+
 def discovered_specs(path=None):
     """Experience-first questions (discover.py): each answer was checked by the answer judge against student
     writing or its Wikipedia article. Rarity comes from how often students write about each one."""
@@ -1371,9 +1388,10 @@ def discovered_specs(path=None):
         return []
     out = []
     for q in json.loads(path.read_text(encoding='utf-8')):
-        entries = [Entry(key=a['key'], aliases=list(a['aliases']), url=a['url'], signal=a.get('mentions', 0),
-                         detail='Checked against student writing' if 'mitadmissions' in a['url'] else 'Checked against Wikipedia')
-                   for a in q['answers']]
+        entries = [Entry(key=a['key'], aliases=list(a['aliases']), signal=a.get('mentions', 0),
+                         url=a.get('url') or 'https://mitadmissions.org/?s=' + urllib.parse.quote_plus(a['name']),
+                         detail=_checked_against(a))
+                   for a in q['answers'] if (a.get('verification') or {}).get('status', 'supported') == 'supported']
         out.append(Spec(id=q['id'], family=q['family'], category=FAMILY_NAMES.get(q['family'], 'MIT'), prompt=q['prompt'],
                         source_title='MIT student writing and Wikipedia, each answer checked by an answer judge',
                         source_url='https://mitadmissions.org/blogs/', entries=entries, method='signal',
@@ -1415,10 +1433,15 @@ def _rank_pct(values):
     return [position[v] for v in values]
 
 
+MIN_PACK_ANSWERS = 6   # answers a question needs; the answer judge accepts other correct ones during play
+
+
 def assign_tiers(n):
-    """Points for n answers ordered most common -> least common."""
-    if n < 7:
-        raise ValueError('A prompt needs at least seven distinct answers')
+    """Points for n answers ordered most common -> least common. Six answers get one FROSH instead of two."""
+    if n < MIN_PACK_ANSWERS:
+        raise ValueError(f'A prompt needs at least {MIN_PACK_ANSWERS} distinct answers')
+    if n == 6:
+        return [10, 30, 60, 60, 85, 100]
     extra = n - 7
     pset = 1 + extra // 3
     ihtfp = 2 + (extra + 1) // 3

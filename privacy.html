@@ -28,7 +28,7 @@
   <ul>
     <li><strong>In your browser:</strong> a random player ID, the name you type and today’s progress, kept in the browser’s local storage. There are no cookies.</li>
     <li><strong>On the server:</strong> your player ID, your leaderboard name, the answers you type each round, your score and when you finished. This runs the game and the leaderboard.</li>
-    <li><strong>Answer counts:</strong> how often each answer is picked, and answers that were not on the list, are saved without your ID. They make the rarity scores better over time.</li>
+    <li><strong>Answer counts:</strong> how often each answer is picked, and answers that were not on the list, are saved without your ID. They make the rarity scores better over time, and correct answers the judge accepted are shown to other players in that day’s results and can inspire new questions.</li>
     <li><strong>Suggestions and votes</strong> you make after a game are saved with your player ID, so each person votes once.</li>
     <li><strong>Your network address</strong> is used briefly, in memory only, to stop floods of requests. It is not saved.</li>
   </ul>
@@ -52,7 +52,7 @@
   <ul>
     <li><strong>Gmail</strong> sends the verification codes, so your MIT address passes through Google.</li>
     <li><strong>Google Fonts</strong> and <strong>Wikimedia</strong> serve the game’s fonts and campus photo, so your browser contacts them.</li>
-    <li><strong>Groq</strong>, an AI service, checks player-suggested answers and proposes new questions. It gets the question and the suggested text only, never names, emails or profiles. Questions about players are never sent to it.</li>
+    <li><strong>OpenAI</strong> (and <strong>Groq</strong> as a fallback), AI services, write and review questions, check player-suggested answers, and suggest new questions from what players answered. They get questions and answer texts only (typed, accepted or suggested answers, without who gave them), never names, IDs, emails or profiles. Questions about players are never sent to them.</li>
     <li><strong>Liquid AI</strong> (an AI decision service) and <strong>Wikipedia</strong> check typed answers that are not on the list. They get the question and the typed text only, never your ID, name or profile.</li>
   </ul>
 

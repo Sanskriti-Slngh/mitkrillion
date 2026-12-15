@@ -33,7 +33,7 @@ import quality
 
 SUPPLY_DAYS = 7               # a week of questions always ready; the top-ups stop once this many days are covered
 ALERT_DAYS = 4                # URGENT email only when fewer days than this are ready (the top-ups still aim for SUPPLY_DAYS)
-DISCOVER_PER_DAY = 4          # experience-first questions tried per day when the supply is short
+DISCOVER_PER_DAY = 10         # experience-first questions tried per round when the supply is short (the only source now)
 EVIDENCE_CHECKS_PER_DAY = 5   # questions whose doubted answers are checked against evidence each day
 QUALITY_REQUESTS_PER_DAY = 10   # about 50 questions a day get their editorial review ahead of time
 TOP_UP_ROUNDS = 2        # LLM rounds per day when the supply is short (about 32 requests each; Groq's free tier allows 100 a day)
@@ -106,9 +106,9 @@ def write_rules(pack, log):
         log(f'Answer rules not written: {exc}')
 
 
-def preview_text(pack, supply=None, judged=()):
+def preview_text(pack, supply=None, judged=(), gaps=None):
     """Tomorrow's questions, every answer by tier, for the owner to check; then the answers the judge
-    accepted today."""
+    accepted today, and how much of what players knew today's answer lists missed (gaps: answer_stats.incompleteness)."""
     day = dt.date.fromisoformat(pack['date'])
     lines = [f"MIT Krillion questions for {day.strftime('%A %B %d, %Y')} (pack {pack['id']}, {pack.get('kind', 'mit-sourced')})", '']
     if pack.get('kind') == 'starter':
@@ -135,6 +135,12 @@ def preview_text(pack, supply=None, judged=()):
             to = (f"= listed answer “{verdict.get('listedName')}” (a typo)" if verdict['kind'] == 'listed'
                   else f"new answer “{verdict.get('name')}”, {verdict.get('tier')}")
             lines.append(f'  {prompt}  typed “{typed}” → {to}')
+        lines.append('')
+    if gaps:
+        lines += ['How complete today’s answer lists were (correct answers players gave that were not listed):']
+        for qid, g in sorted(gaps.items(), key=lambda kv: -kv[1]['missing_share']):
+            lines.append(f"  {g['missing_share']:.0%} missing · {g['new_verified']} new of {g['listed'] + g['new_verified']} "
+                         f"correct · {qid}")
         lines.append('')
     if supply:
         lines += [f"Question supply: {supply['days']} of {SUPPLY_DAYS} days ready (checked {supply['checked']}).", '']
@@ -182,7 +188,8 @@ def keep_supply(today, log=print, src=None, propose=None, runway=None, all_specs
         log(f'Only {good} of {SUPPLY_DAYS} days of questions ready; asking the LLM for more')
         # First round: experience-first questions (discover.py), when the answer judge can verify answers.
         first_round = not tried
-        use_discover = first_round and (discover is not None or judge.enabled())
+        # Discovery is the only question source unless the data-first generators are switched back on.
+        use_discover = (first_round or not families.DATA_SOURCE_QUESTIONS) and (discover is not None or judge.enabled())
         try:
             if use_discover:
                 import discover as discover_module
@@ -321,8 +328,14 @@ def run(now, get_pack, log=print, state_path=None, build=None, write=None, suppl
                 judged_today = judge.accepted(get_pack(today))
             except Exception:  # noqa: BLE001 - the preview goes out anyway
                 judged_today = []
+            try:
+                import answer_stats
+                today_ids = {q.get('id') for q in get_pack(today)['questions']}
+                gaps = {k: v for k, v in answer_stats.incompleteness().items() if k in today_ids}
+            except Exception:  # noqa: BLE001 - the preview goes out anyway
+                gaps = {}
             sent = notify(f'MIT Krillion questions for {tomorrow.strftime("%a %b %d")}',
-                          preview_text(pack, state.get('supply'), judged_today), log)
+                          preview_text(pack, state.get('supply'), judged_today, gaps), log)
             state['previewTries'] = {tomorrow.isoformat(): tries + 1}   # gives up after 3 failed tries
             if sent:
                 state['preview'] = tomorrow.isoformat()

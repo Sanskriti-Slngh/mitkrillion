@@ -214,6 +214,31 @@ def load_docs(sources=None):
     return docs if sources else [d for d in docs if d['text']]
 
 
+def raw_texts(indices):
+    """{index: original text (title + body, capitalisation kept)} for documents of the index, read one at a time
+    (the index keeps only normalised text). Indices follow load_docs(): every source in order, empty ones skipped."""
+    wanted, out, i = set(indices), {}, 0
+    if not wanted:
+        return out
+    for source in SOURCE_FILES:
+        path = SOURCE_FILES[source]
+        if not path.exists():
+            continue
+        with gzip.open(path, 'rt', encoding='utf-8') as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                doc = json.loads(line)
+                if not doc.get('text'):
+                    continue
+                if i in wanted:
+                    out[i] = (doc.get('title') or '') + '. ' + doc['text']
+                    if len(out) == len(wanted):
+                        return out
+                i += 1
+    return out
+
+
 # How a mention counts toward familiarity, in "blog post" units:
 # * an MIT Admissions blog post: 1;
 # * a Tech article: 1, scaled down if The Tech's archive is bigger than the blogs (so neither source
@@ -232,21 +257,25 @@ class Corpus:
         if docs is None and INDEX.exists():
             with gzip.open(INDEX, 'rb') as f:
                 loaded = pickle.load(f)
-        if loaded and len(loaded) == 3:
-            self.texts, self.postings, self.sources = loaded
+        if loaded and len(loaded) == 4:
+            self.texts, self.postings, self.sources, self.meta = loaded
         else:
             from_disk = docs is None   # only an index of the stored documents is saved (never one given by a caller)
             docs = load_docs() if docs is None else docs
             self.sources = [d.get('source', 'admissions') for d in docs]
             self.texts = [' ' + normalize(d.get('title', '') + ' ' + d['text']) + ' ' for d in docs]
+            # Where each document is, so evidence can name the actual post or article: (link, date, title).
+            self.meta = [(d.get('link', ''), d.get('date', ''), d.get('title', '')) for d in docs]
             postings = collections.defaultdict(set)
             for i, text in enumerate(self.texts):
                 for word in set(text.split()):
                     postings[word].add(i)
             self.postings = dict(postings)
-            if from_disk and docs and not INDEX.exists():
-                with gzip.open(INDEX, 'wb') as f:
-                    pickle.dump((self.texts, self.postings, self.sources), f, protocol=pickle.HIGHEST_PROTOCOL)
+            if from_disk and docs:      # also replaces an index saved in an older format
+                partial = INDEX.with_name(INDEX.name + '.partial')
+                with gzip.open(partial, 'wb') as f:
+                    pickle.dump((self.texts, self.postings, self.sources, self.meta), f, protocol=pickle.HIGHEST_PROTOCOL)
+                partial.replace(INDEX)  # atomic: a reader never sees half an index
         self.size = len(self.texts)
         self.source_sizes = collections.Counter(self.sources)
         self._cache = {}
@@ -254,6 +283,11 @@ class Corpus:
 
     def __bool__(self):
         return self.size > 0
+
+    def document(self, i):
+        """Where document i comes from: {"source", "url", "date", "title"}."""
+        link, date, title = self.meta[i] if i < len(self.meta) else ('', '', '')
+        return {'source': self.sources[i], 'url': link, 'date': date, 'title': title}
 
     def posts(self, phrase):
         """Ids of posts containing the phrase as whole words."""

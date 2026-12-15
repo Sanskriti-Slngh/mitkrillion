@@ -68,6 +68,37 @@ RUBRIC = ('Score each question from 0 to 10 on:\n'
           'terms students do not use ("residential-life group", "departmental program", "group type"). Set too_specific '
           'to true if it needs an unnecessarily specific historical detail (one year, one obscure place). Give a short reason.')
 
+# Discovered questions (discover.py): every answer was already checked by the answer judge against stored evidence
+# (student writing, OpenStreetMap, Wikipedia). The editor only judges the question as a game, never the facts: a
+# reviewer's memory is not evidence (Groq's model has said Random Hall is not an MIT residence). Doubts it still has
+# are noted for the owner and for `discover.py --reverify`, and change neither the score nor the answer list.
+VERIFIED = ('disc:',)
+VERIFIED_RUBRIC = ('Every listed answer below has already been checked against evidence (student writing, maps, '
+                   'Wikipedia). Do NOT judge whether answers are correct, and do not lower any score because an answer '
+                   'looks unfamiliar or wrong to you: you may be mistaken about MIT. Judge only the question as a game.\n'
+                   'Score each question from 0 to 10 on:\n'
+                   '- accessibility: could an ordinary MIT student (any major, any year) name a valid answer within 25 '
+                   'seconds? Judge from the prompt and the kind of answers, not from whether you recognise them.\n'
+                   '- entertainment: would students enjoy answering and comparing results?\n'
+                   '- specificity: does attending MIT (or living in Cambridge and Boston as an MIT student) give a real advantage?\n'
+                   '- diversity: are there enough genuinely distinct answers (not near-duplicates)?\n'
+                   '- clarity: can an ordinary student tell at once from the wording what counts as an answer?\n'
+                   '- depth: is there a real progression from answers everyone gives to rare ones only insiders know?\n'
+                   'Set admin_wording to true if the wording relies on administrative or database terms students do not use '
+                   '("residential-life group", "departmental program"). Set too_specific to true if it needs an '
+                   'unnecessarily specific historical detail (one year, one obscure place). If an answer looks wrong to you, '
+                   'list its number in doubts (this changes nothing; a person checks it). Give a short reason about the '
+                   'question as a game.')
+
+
+def families_min():
+    import families
+    return families.MIN_PACK_ANSWERS
+
+
+def verified(spec):
+    return str(getattr(spec, 'id', spec)).startswith(VERIFIED)
+
 
 def _load():
     try:
@@ -111,7 +142,7 @@ def hard_fail(row):
 
 
 # Bump when the review or the evidence check changes in a way that should make old verdicts expire.
-CHECKER_VERSION = 3   # 3: the December 2026 rubric (clarity, depth, hard floors)
+CHECKER_VERSION = 4   # 3: the December 2026 rubric (clarity, depth, hard floors); 4: facts left to evidence for discovered questions
 
 
 def answers_hash(spec):
@@ -139,7 +170,7 @@ def verdict(spec, data=None):
     if row and 'override' in row:   # an editor's call stands, whatever the wording
         return bool(row['override'])
     if private(spec):
-        return len(spec.entries) >= 7
+        return len(spec.entries) >= families_min()
     if not row or row.get('prompt') != spec.prompt or row.get('answers') != answers_hash(spec):
         return None
     scores = row.get('scores', {})
@@ -151,7 +182,7 @@ def verdict(spec, data=None):
             return None if row.get('disputed') else False   # waits for the evidence check; nothing named to check: no
         if row.get('unmatched') and not spec.id.startswith(OFFICIAL_LISTS):
             return False      # a doubted answer could not be found in the list, so it was never checked
-        if len(spec.entries) - len(_removed(spec.id, row)) < 7:
+        if len(spec.entries) - len(_removed(spec.id, row)) < families_min():
             return False
     return True
 
@@ -198,7 +229,12 @@ def restore(spec_id, answer_key):
 def note(question_id, prompt):
     """The review's factual doubt about a published question, for the editor (or '')."""
     row = _load().get(question_id) or {}
-    return row.get('reason', '') if row.get('prompt') == prompt and row.get('factual_error') else ''
+    if row.get('prompt') != prompt:
+        return ''
+    if row.get('doubts'):    # a discovered question: noted only, the evidence decides
+        return ('the reviewer doubts ' + ', '.join(row['doubts']) + ' (answers were checked against evidence; '
+                f'to check again: python3 discover.py --reverify {question_id})')
+    return row.get('reason', '') if row.get('factual_error') else ''
 
 
 def sample(spec, rng):
@@ -238,7 +274,7 @@ def reviewed(spec, data):
     return private(spec) or 'override' in row or _current(spec, row)
 
 
-def review(specs, log=print, batch=5, max_requests=None, key=None, provider='groq', budget=None):
+def review(specs, log=print, batch=5, max_requests=None, key=None, provider='auto', budget=None):
     """Review the specs not yet reviewed, `batch` per LLM request. Returns how many were reviewed.
     Stops quietly when the LLM is unavailable (no key, or the daily limit) or budget() says stop."""
     import propose_questions as pq
@@ -248,24 +284,35 @@ def review(specs, log=print, batch=5, max_requests=None, key=None, provider='gro
     with LOCK:
         data = _load()
     todo = [s for s in specs if not reviewed(s, data)]
+    # Discovered questions get the game-only rubric, so they are reviewed in batches of their own.
+    todo = [s for s in todo if verified(s)] + [s for s in todo if not verified(s)]
+    batches, part = [], []
+    for spec in todo:
+        if part and (len(part) == batch or verified(part[0]) != verified(spec)):
+            batches.append(part)
+            part = []
+        part.append(spec)
+    batches += [part] if part else []
     rng = random.Random(0)
     done = requests = 0
-    for start in range(0, len(todo), batch):
+    model = pq.model_for(provider)
+    for part in batches:
         if max_requests is not None and requests >= max_requests or budget and not budget():
             break
-        part = todo[start:start + batch]
+        facts_too = not verified(part[0])
         shown = [sample(s, rng) for s in part]
         listing = '\n\n'.join(f'{n}. "{s.prompt}" ({len(s.entries)} answers)\nAnswers include: '
                                 + '; '.join(f'[{i}] {e.aliases[0][:70]}' for i, e in enumerate(entries, 1))
                                 for n, (s, entries) in enumerate(zip(part, shown), 1))
+        fields = ('"accessibility": 0-10, "entertainment": 0-10, "specificity": 0-10, "diversity": 0-10, "clarity": 0-10, '
+                  '"depth": 0-10, ' + ('"correctness": 0-10, "factual_error": false, ' if facts_too else '')
+                  + '"admin_wording": false, "too_specific": false, '
+                  + ('"disputed": [numbers in brackets of the answers you doubt], ' if facts_too else
+                     '"doubts": [numbers in brackets of answers that look wrong to you], ') + '"reason": "short"')
         try:
             reply = pq.ask([{'role': 'system', 'content': EDITOR},
-                            {'role': 'user', 'content': f'{RUBRIC}\n\nQuestions:\n{listing}\n\nJSON: {{"reviews": [{{"n": 1, '
-                                                        '"accessibility": 0-10, "entertainment": 0-10, "specificity": 0-10, '
-                                                        '"diversity": 0-10, "clarity": 0-10, "depth": 0-10, "correctness": 0-10, '
-                                                        '"factual_error": false, "admin_wording": false, "too_specific": false, '
-                                                        '"disputed": [numbers in brackets of the answers you doubt], '
-                                                        '"reason": "short"}}]}}'}], key, provider=provider)
+                            {'role': 'user', 'content': f'{RUBRIC if facts_too else VERIFIED_RUBRIC}\n\nQuestions:\n{listing}'
+                                                        f'\n\nJSON: {{"reviews": [{{"n": 1, {fields}}}]}}'}], key, provider=provider)
         except OSError as exc:
             log(f'Quality review stopped: {exc}')
             break
@@ -278,18 +325,20 @@ def review(specs, log=print, batch=5, max_requests=None, key=None, provider='gro
                 if not row:
                     continue
                 disputed, unmatched = [], []
-                for d in (row.get('disputed') or [])[:20]:
+                for d in (row.get('disputed' if facts_too else 'doubts') or [])[:20]:
                     text = str(d).strip().strip('[]').strip()
                     i = int(float(text)) if text.replace('.', '', 1).isdigit() else None
                     if i is not None and 1 <= i <= len(entries):
-                        disputed.append(entries[i - 1].key)
+                        disputed.append(entries[i - 1].key if facts_too else entries[i - 1].aliases[0])
                     else:
                         unmatched.append(str(d)[:80])
-                scores = {k: row.get(k, 0) for k in SCORED}
+                scores = {k: row.get(k, 0) for k in (SCORED if facts_too else WEIGHTS)}
                 data[spec.id] = {'prompt': spec.prompt, 'answers': answers_hash(spec), 'scores': scores, 'total': total(scores),
-                                 'factual_error': row.get('factual_error') is True, 'reason': str(row.get('reason', ''))[:200],
+                                 'factual_error': facts_too and row.get('factual_error') is True,
+                                 'reason': str(row.get('reason', ''))[:200],
                                  'admin_wording': row.get('admin_wording') is True, 'too_specific': row.get('too_specific') is True,
-                                 'disputed': disputed, 'unmatched': unmatched,
+                                 'disputed' if facts_too else 'doubts': disputed, 'unmatched': unmatched,
+                                 'model': f'{pq.LAST["provider"]}:{pq.LAST["model"]}', 'rubric': 'game and facts' if facts_too else 'game only',
                                  'reviewed': dt.date.today().isoformat()}
                 done += 1
             _save(data)
@@ -298,7 +347,7 @@ def review(specs, log=print, batch=5, max_requests=None, key=None, provider='gro
     return done
 
 
-def resolve(specs, src, log=print, key=None, provider='groq', budget=None):
+def resolve(specs, src, log=print, key=None, provider='auto', budget=None):
     """Check the disputed answers of reviewed questions against evidence (facts.py). Returns how many questions."""
     import facts
     import propose_questions as pq

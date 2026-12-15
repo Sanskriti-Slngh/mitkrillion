@@ -291,7 +291,10 @@ class Handler(SimpleHTTPRequestHandler):
                 elif path == '/api/game':
                     self.send_json(dict(game.state(pack, player), packId=pack['id'], ok=True))
                 elif game.finished(pack, player):
-                    self.send_json(pack)      # the answer lists, once this player's game is over
+                    # The answer lists once this player's game is over, with the answers the judge accepted today.
+                    extra = judge.also_accepted(pack)
+                    self.send_json(dict(pack, questions=[dict(q, alsoAccepted=extra.get(i, []))
+                                                         for i, q in enumerate(pack['questions'])]))
                 else:
                     self.send_json({'ok': False, 'message': 'Finish today’s game to see the answers.'}, 403)
             except game.GameError as exc:

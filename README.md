@@ -10,12 +10,13 @@ Open <http://localhost:8000>. No build step is needed. Settings go in `.env` (ne
 
 | Setting | What it does |
 |---|---|
-| `GROQ_API_KEY` | lets the LLM propose new questions and check suggested answers |
+| `GROQ_API_KEY` | the fallback LLM (free tier): used when OpenAI is over budget, failing or not set |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM` | sends verification codes, alerts and previews |
 | `ADMIN_EMAIL` | where URGENT alerts and the daily question preview go |
 | `LIQUID_API_KEY` | lets Liquid's d1.3 judge typed answers that are not on a question's list (see "Answers not on the list") |
 | `LIQUID_MODEL` | optional: `d1.3` (default) or `d1.3-ultra` |
-| `OPENAI_API_KEY` | optional: reviews questions (`quality.py --catch-up`) and writes the judge's "what counts" notes |
+| `OPENAI_API_KEY` | the main LLM (gpt-4.1-mini): discovery, reviews, evidence checks and the judge's "what counts" notes, while spending stays under the budgets below; past them, or when an OpenAI call fails, Groq takes over. Every OpenAI call is recorded in `data/ops/llm-spend.json` |
+| `OPENAI_DAILY_BUDGET`, `OPENAI_MONTHLY_BUDGET` | dollars (default 0.50 and 10.00) |
 | `PRIVACY_CONTACT` | the address shown on the privacy page for deletion requests (optional) |
 | `TRUST_PROXY=1` | only behind a reverse proxy: use the visitor address it forwards, for the request limits |
 
@@ -56,17 +57,32 @@ python3 generate_daily.py --inventory
 
 ### Experience-first questions (`discover.py`)
 
+**Since 2026-12-15 these are the game's only questions** (plus questions about players who opted in). The data-first generators described below (course catalog, Wikidata people, MIT Engage clubs, hacks, campus lore, slang) and the pool-based LLM proposer are switched off with `DATA_SOURCE_QUESTIONS = False` in `families.py`; their code and reviews are kept, so setting it to `True` brings them back. Every supply top-up round is discovery (`DISCOVER_PER_DAY = 10` per round, up to 2 rounds a day).
+
 The other generators are data-first: take a sourced list and ask what its members share. That is reliable but yields questions like "Name an MIT residential-life group". `discover.py` works the way a person writes a good question: start from what students live and write about, then find and verify answers.
 
-1. **Ideas**: the owner's own list (`data/proposals/question-ideas.txt`), editors' suggestions, and new ideas an LLM draws from random excerpts of student writing.
+1. **Ideas**: the owner's own list (`data/proposals/question-ideas.txt`, read every round, so new lines are picked up), editors' suggestions, new ideas an LLM draws from excerpts of student writing, and new ideas it draws from what players answered on questions already played (`player_ideas`: correct answers the lists missed, the most-picked answers and suggestions, e.g. many bubble tea shops under a Central Square question suggest "Name a bubble tea shop near MIT"). Each idea records its `origin`.
 2. **Sharpen**: an LLM turns each idea into a crisp prompt, a rule for what counts (the same rule the live answer judge uses), and the phrases students would write about it ("free food", "Central Square"). Ideas whose answers can't be checked ("a recurring complaint"), need one narrow year, or repeat an existing question are dropped.
-3. **Answers**: an LLM lists candidates from obvious to obscure, reading excerpts of student writing found with those phrases.
-4. **Verify**: each candidate is judged by Liquid's d1.3 from evidence alone, never its memory: passages where students mention it within a few sentences of the question's phrases, or else its Wikipedia article (people, research, campus; not cafés or slang). A bare mention is not enough: students write about Cambridge Brewing Company, but it is in Kendall Square, not Central. Each kept answer's rarity comes from how often students write about it.
+3. **Candidates**, from several sources so no answer depends on what one LLM recalls, merged into one candidate per thing (other spellings become aliases):
+   * an LLM's brainstorm, reading excerpts of student writing found with the question's phrases;
+   * names that keep turning up within a few sentences of those phrases in at least 2 documents of student writing (`writing_candidates`);
+   * for a question about places in one area (the editor gives the area, OpenStreetMap tags such as `amenity=restaurant` and a radius): the named places of those kinds there, from OpenStreetMap (`places.py`: Overpass, or Nominatim when every Overpass server is down; cached);
+   * answers players gave on played questions with the same or a similar prompt (content-word overlap): the ones the judge accepted and the ones they suggested.
+4. **Verify**: each candidate is judged by Liquid's d1.3 from evidence alone, never its memory. The evidence depends on what is being checked: for a place in an area, student writing that mentions it within a few sentences of the area's own name, and its OpenStreetMap record (kind, address, distance, official website); otherwise, writing near the question's phrases. When neither shows anything, its Wikipedia article, on any topic. A bare mention is not enough: students write about Cambridge Brewing Company, but it is in Kendall Square, not Central. Each kept answer's rarity comes from how often students write about it, and each answer records which sources found it (`found_by`).
+
+Boston and Cambridge questions are welcome: Central Square, Kendall, Harvard Square, the North End and the T are familiar territory for MIT students. In a test, "Name a restaurant in Central Square." got 113 candidates (42 from the LLM, 53 from OpenStreetMap, 23 from student writing) and 58 verified answers. Most of the LLM's own guesses were elsewhere in Boston and were rejected; Toscanini's came from student writing alone.
 5. Questions with 8 or more verified answers go to `data/proposals/discovered.json` and then through the same editorial review as every other question. Correct answers the list missed are caught by the answer judge when a player types them.
+
+**The idea queue.** Every idea has a status in `data/proposals/discovered-tried.json`: `proposed` (not sharpened yet), `queued` (a good question waiting for answers), `retry` (finding answers failed for a temporary reason, such as a timeout; up to 3 tries), `verified` (saved) or `rejected` (dropped by the editor, a duplicate, fewer than 8 verified answers, or 3 failed tries). Only `verified` and `rejected` are final. Each run works through the queue oldest first, and draws and sharpens new ideas only when the queue is shorter than that run's limit (the daily job does 4), so nothing is sharpened twice or dropped unprocessed.
+
+**Evidence is kept with every answer.** Each discovered answer stores a `verification` record: `status` (`supported` or `unsupported`), the judge's `confidence`, the `method` (student writing or Wikipedia article), the `evidence` the judge was shown (up to 3 passages, each with its source, the actual post, article or Wikipedia page URL, title and publication date), `verified_at` and `validator_version`. The answer's link is that actual page, not a search. The corpus index keeps every document's link, date and title for this. Answers marked `unsupported` leave the game. To check a question again (a disputed answer, old evidence, or a question saved before evidence was kept):
 
 ```sh
 python3 discover.py --run --budget 2    # needs LIQUID_API_KEY, and OPENAI_API_KEY (else GROQ_API_KEY)
 python3 discover.py --show              # saved questions with each answer's mention count
+python3 discover.py --queue             # the idea queue: counts by status and what is waiting
+python3 discover.py --reverify disc:fcb9e8899c   # check one question's answers again and store fresh evidence
+python3 discover.py --reverify all
 ```
 
 When the 7-day supply runs short, the daily job tries 4 experience-first questions first, then the pool-based proposer below.
@@ -107,6 +123,8 @@ A question is published only when two separate checks pass, and never without th
 | depth: a progression from obvious to insider answers? | 10 | 4 |
 
 A question needs a play score of at least 65 out of 100 and every floor. It is also rejected for administrative wording ("residential-life group") or an unnecessarily specific detail (one year, one obscure place). Correctness is scored separately and is mandatory (below). A verdict holds only for the exact wording, answer list, spellings and rubric version it reviewed; if any changes, the question is reviewed again.
+
+**Discovered questions are reviewed as games only.** Their answers were each checked against stored evidence (student writing, OpenStreetMap, Wikipedia), so the reviewer is told not to judge facts and scores only accessibility, entertainment, specificity, diversity, clarity and depth (`VERIFIED_RUBRIC` in `quality.py`). An LLM's memory is not evidence: Groq's model has called Random Hall "not an actual MIT residence" and dropped a dining-hall question's other scores because it doubted New Vassar. Answers the reviewer still doubts are listed in the evening email with the command to re-check them against evidence (`discover.py --reverify`); they change neither the score nor the list. Each review records the model that wrote it (`model`) and which rubric it used.
 
 **Factual (`facts.py`).** The reviewer's memory is not evidence: it has called Richard Feynman, Kofi Annan and Buzz Aldrin non-alumni, and missed recent Nobel prizes. So when it doubts answers, it names them, and each one is checked against retrieved text (the answer's Wikipedia article or source page) by a model told to use only that text: supported, contradicted, or insufficient. Contradicted and insufficient answers are removed. With fewer than 7 left, the question is not published.
 
@@ -203,6 +221,10 @@ python3 review_answers.py                          # most common unaccepted answ
 python3 review_answers.py --alias wd:Q39246 "Feynman"   # accept a spelling for that answer from now on
 python3 review_answers.py --stats                  # answers with the most player data
 ```
+
+### Statistics for answers the judge accepted
+
+An answer the judge accepts that was not on the list gets its own answer id (`judged:QUESTION_ID:name`) in `data/stats/answers.json`, so its rarity is measured like a listed answer's, and a line in `data/stats/judged-answers.jsonl` (question id, answer id, `new_verified` or `listed_by_judge`, points, response time; no player id). `data/stats/questions.json` counts each question's finished rounds, listed answers, new verified answers and timeouts; `answer_stats.incompleteness()` turns that into the share of correct answers each list missed, which the evening email shows for the day's questions.
 
 ### Answers not on the list
 

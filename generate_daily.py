@@ -58,7 +58,7 @@ def normalize_alias(value):
     return re.sub(r'[^a-z0-9+πφ]+', ' ', value).strip()
 
 
-TRUSTED_HOSTS = ('en.wikipedia.org', 'mitadmissions.org', 'mit.edu', 'www.wikidata.org', 'query.wikidata.org')
+TRUSTED_HOSTS = ('en.wikipedia.org', 'mitadmissions.org', 'thetech.com', 'www.openstreetmap.org', 'mit.edu', 'www.wikidata.org', 'query.wikidata.org')
 
 
 def trusted_source(value):
@@ -71,7 +71,7 @@ def trusted_source(value):
 
 
 def validate_question(q):
-    required = {10: 2, 30: 1, 60: 2, 85: 1, 100: 1}
+    required = {10: 2 if len(q.get('answers', [])) > 6 else 1, 30: 1, 60: 2, 85: 1, 100: 1}   # six answers: one FROSH
     if not q.get('prompt') or not trusted_source(q.get('source', {}).get('url', '')):
         raise ValueError('Every question needs a prompt and a trusted source')
     totals = {key: 0 for key in required}

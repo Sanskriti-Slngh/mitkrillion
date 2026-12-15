@@ -94,7 +94,7 @@ def quoted(quote, evidence):
     return bool(pieces) and any(len(p) >= MIN_QUOTE for p in pieces) and all(p in plain for p in pieces)
 
 
-def check(spec, refs, src, key, provider='groq', log=print):
+def check(spec, refs, src, key, provider='auto', log=print):
     """Judge each disputed answer from evidence. Returns ({entry key: {"verdict", "quote", "url", "answer"}},
     [refs that match no answer]): every doubted answer gets a verdict or is reported, never silently skipped."""
     import propose_questions as pq

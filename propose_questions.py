@@ -34,6 +34,7 @@ from pathlib import Path
 import random
 import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -53,7 +54,14 @@ MAX_WAIT = 120       # a rate-limit wait longer than this means the daily cap: g
 MIN_ANSWERS = 7
 
 
-# Groq does the daily work. OpenAI (OPENAI_API_KEY in .env) is only used when asked for, for one-off catch-ups.
+# OpenAI (OPENAI_API_KEY) does the work while its spending stays under OPENAI_DAILY_BUDGET and OPENAI_MONTHLY_BUDGET
+# (dollars, in .env; defaults below); past either, or when an OpenAI call fails, Groq's free tier (GROQ_API_KEY) takes
+# over. Every OpenAI call is written to data/ops/llm-spend.json, so the caps hold across restarts.
+OPENAI_DAILY_BUDGET = 0.50
+OPENAI_MONTHLY_BUDGET = 10.00
+LEDGER = ROOT / 'data' / 'ops' / 'llm-spend.json'
+_LEDGER_LOCK = threading.Lock()
+LAST = {'provider': None, 'model': None}     # who answered the last call (for review records)
 PROVIDERS = {
     'groq': {'api': API, 'key': 'GROQ_API_KEY', 'model_env': 'GROQ_MODEL', 'model': DEFAULT_MODEL},
     'openai': {'api': 'https://api.openai.com/v1/chat/completions', 'key': 'OPENAI_API_KEY', 'model_env': 'OPENAI_MODEL',
@@ -63,6 +71,8 @@ USAGE = {'calls': 0, 'prompt_tokens': 0, 'completion_tokens': 0}   # this proces
 
 
 def api_key(provider='groq'):
+    if provider == 'auto':
+        return api_key('openai') or api_key('groq')
     name = PROVIDERS[provider]['key']
     key = os.environ.get(name)
     env = ROOT / '.env'
@@ -74,13 +84,90 @@ def api_key(provider='groq'):
 
 
 def model_for(provider='groq'):
+    if provider == 'auto':
+        provider = route()[0] or 'groq'
     settings = PROVIDERS[provider]
     import mailer
     return mailer.env().get(settings['model_env']) or settings['model']
 
 
-def ask(messages, key, model=None, attempts=4, provider='groq'):
-    """One chat call; returns the parsed JSON reply. Retries rate limits and malformed JSON."""
+def _budget(name, default):
+    import mailer
+    try:
+        return float(mailer.env().get(name) or default)
+    except ValueError:
+        return default
+
+
+def spent_openai(day=None):
+    """(today's dollars, this month's dollars) of OpenAI spending, from the ledger."""
+    day = day or time.strftime('%Y-%m-%d')
+    try:
+        ledger = json.loads(LEDGER.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        ledger = {}
+    today = ledger.get(day, {}).get('dollars', 0.0)
+    month = sum(v.get('dollars', 0.0) for d, v in ledger.items() if d[:7] == day[:7])
+    return today, month
+
+
+def _record(model, usage):
+    import quality
+    price_in, price_out = quality.PRICES.get(model, (5.00, 20.00))
+    dollars = (usage.get('prompt_tokens', 0) * price_in + usage.get('completion_tokens', 0) * price_out) / 1e6
+    with _LEDGER_LOCK:
+        try:
+            ledger = json.loads(LEDGER.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            ledger = {}
+        row = ledger.setdefault(time.strftime('%Y-%m-%d'), {'calls': 0, 'prompt_tokens': 0, 'completion_tokens': 0, 'dollars': 0.0})
+        row['calls'] += 1
+        row['prompt_tokens'] += usage.get('prompt_tokens', 0)
+        row['completion_tokens'] += usage.get('completion_tokens', 0)
+        row['dollars'] = round(row['dollars'] + dollars, 6)
+        LEDGER.parent.mkdir(parents=True, exist_ok=True)
+        temp = LEDGER.with_suffix('.tmp')
+        temp.write_text(json.dumps(ledger, indent=1), encoding='utf-8')
+        temp.replace(LEDGER)
+
+
+def order():
+    """Providers to try, in order: OpenAI while under both budgets, then Groq."""
+    out = []
+    if api_key('openai'):
+        today, month = spent_openai()
+        if today < _budget('OPENAI_DAILY_BUDGET', OPENAI_DAILY_BUDGET) and month < _budget('OPENAI_MONTHLY_BUDGET', OPENAI_MONTHLY_BUDGET):
+            out.append('openai')
+    if api_key('groq'):
+        out.append('groq')
+    return out
+
+
+def route():
+    """(provider, key) that the next "auto" call goes to first, or (None, None)."""
+    first = (order() or [None])[0]
+    return first, api_key(first) if first else None
+
+
+def ask(messages, key=None, model=None, attempts=4, provider='auto'):
+    """One chat call; returns the parsed JSON reply. provider "auto": OpenAI within its budgets, else (or if the
+    OpenAI call fails) Groq."""
+    if provider != 'auto':
+        return _ask_one(messages, key, model, attempts, provider)
+    providers = order()
+    if not providers:
+        raise OSError('No LLM available: set OPENAI_API_KEY or GROQ_API_KEY in .env')
+    error = None
+    for name in providers:
+        try:
+            return _ask_one(messages, api_key(name), None, attempts, name)
+        except OSError as exc:      # OpenAI down, out of credit or rate limited: Groq takes this call
+            error = exc
+    raise error
+
+
+def _ask_one(messages, key, model=None, attempts=4, provider='groq'):
+    """One chat call to one provider; returns the parsed JSON reply. Retries rate limits and malformed JSON."""
     use_format = True
     model = model or model_for(provider)
     reasoning = provider == 'groq' or model.startswith(('gpt-5', 'o1', 'o3', 'o4'))
@@ -103,6 +190,9 @@ def ask(messages, key, model=None, attempts=4, provider='groq'):
             USAGE['calls'] += 1
             USAGE['prompt_tokens'] += usage.get('prompt_tokens', 0)
             USAGE['completion_tokens'] += usage.get('completion_tokens', 0)
+            LAST.update(provider=provider, model=model)
+            if provider == 'openai':
+                _record(model, usage)
             content = body['choices'][0]['message']['content'] or ''
             match = re.search(r'\{.*\}', content, re.S)
             return json.loads(match.group(0) if match else content)

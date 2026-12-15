@@ -2,6 +2,11 @@
 
 * `data/stats/answers.json`  - per answer id: how many finished plays offered it, and how many picked it.
 * `data/stats/misses.jsonl`  - answers players typed that were not on the list (for review).
+* `data/stats/judged-answers.jsonl` - answers the judge accepted (a new verified answer, or a typo of a listed
+  one): question id, answer id, answer type, points, tier and response time. New ones also get their own id in
+  answers.json, so their rarity is measured like any listed answer's.
+* `data/stats/questions.json` - per question id: finished rounds, listed answers, new verified answers and
+  timeouts, which shows how incomplete each generated answer list is.
 * `data/community/aliases.json` - reviewed extra spellings, keyed by answer id (see review_answers.py).
 * `data/stats/scores/YYYY-MM-DD.json` - how many players finished the day's pack with each total score.
 * `data/stats/leaderboard/YYYY-MM-DD.json` - the day's leaderboard: the display name a player chose, their
@@ -55,11 +60,23 @@ def answer_key(answer):
     return (meta or {}).get('id') or 'name:' + normalize(aliases[0])
 
 
-def record(pack, index, kind, answer=None, text='', stats_dir=None):
-    """kind 'result': a finished play (answer is the matched display alias, or None on timeout).
-    kind 'miss': a typed answer that was not on the list."""
+def judged_key(question, name):
+    """The answer id of an answer the judge accepted that was not on the list."""
+    from families import normalize
+    return f'judged:{question.get("id") or question.get("category", "")}:{normalize(name)}'
+
+
+def load_questions(stats_dir=None):
+    return _read_json(Path(stats_dir or STATS) / 'questions.json', {})
+
+
+def record(pack, index, kind, answer=None, text='', stats_dir=None, judged=None, points=None, seconds=None):
+    """kind 'result': a finished play (answer is the matched display alias, or None on timeout; judged is the
+    judge's verdict kind, "new" or "listed", when the judge accepted it). kind 'miss': a typed answer that was
+    not on the list."""
     stats_dir = Path(stats_dir or STATS)
     question = pack['questions'][index]
+    qid = question.get('id') or question.get('category', '')
     text = str(text or '')[:MAX_INPUT].strip()
     with LOCK:
         if kind == 'result':
@@ -72,7 +89,24 @@ def record(pack, index, kind, answer=None, text='', stats_dir=None):
                 if answer is not None and a[0][0] == answer:
                     row['picked'] += 1
                     matched = key
+            if answer is not None and matched is None and judged == 'new':
+                matched = judged_key(question, answer)       # not on the list: counted under its own id
+                row = stats.setdefault(matched, {'offered': 0, 'picked': 0, 'judged': True, 'name': answer, 'question': qid})
+                row['picked'] += 1
             _write_json(stats_dir / 'answers.json', stats)
+            tally = load_questions(stats_dir)
+            q = tally.setdefault(qid, {'results': 0, 'listed': 0, 'new_verified': 0, 'timeouts': 0})
+            q['results'] += 1
+            q['timeouts' if answer is None else 'new_verified' if judged == 'new' else 'listed'] += 1
+            _write_json(stats_dir / 'questions.json', tally)
+            if judged and answer is not None:
+                line = {'at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), 'date': pack['date'],
+                        'question_id': qid, 'entity_id': matched, 'name': answer,
+                        'answer_type': 'new_verified' if judged == 'new' else 'listed_by_judge',
+                        'points': points, 'response_time': None if seconds is None else round(seconds, 2)}
+                stats_dir.mkdir(parents=True, exist_ok=True)
+                with (stats_dir / 'judged-answers.jsonl').open('a', encoding='utf-8') as f:
+                    f.write(json.dumps(line, ensure_ascii=False) + '\n')
             return matched
         if kind == 'miss' and text:
             stats_dir.mkdir(parents=True, exist_ok=True)
@@ -226,3 +260,14 @@ def has_finished(pack, player_id, stats_dir=None):
     """True once this player's game for today's pack is on the leaderboard."""
     board = _read_json(Path(stats_dir or STATS) / 'leaderboard' / f"{pack['date']}.json", {})
     return isinstance(player_id, str) and player_id in board.get(pack['id'], {})
+
+
+def incompleteness(stats_dir=None, min_results=1):
+    """Per question id: the share of correct answers that were not on its list (new verified / all correct),
+    with the counts. A high share means the generated answer list missed much of what players know."""
+    out = {}
+    for qid, q in load_questions(stats_dir).items():
+        correct = q['listed'] + q['new_verified']
+        if q['results'] >= min_results and correct:
+            out[qid] = dict(q, missing_share=round(q['new_verified'] / correct, 3))
+    return out

@@ -26,6 +26,7 @@ patch.object(judge, 'RULES', Path(_TEST_DIR.name) / 'rules.json').start()       
 patch.object(families, 'DISCOVERED', Path(_TEST_DIR.name) / 'discovered.json').start()  # nor real discovered questions
 patch.object(quality, 'CACHE', Path(_TEST_DIR.name) / 'quality.json').start()
 patch.object(profiles, 'PROFILES', Path(_TEST_DIR.name) / 'profiles').start()           # nor real player profiles
+patch.object(families, 'DATA_SOURCE_QUESTIONS', True).start()   # most tests build packs from the data-first generators
 
 class _Reviewed:
     """Pack building in tests: every question has passed editorial review (the gate itself is tested in QualityGateTests)."""
@@ -772,17 +773,62 @@ class DiscoverTests(unittest.TestCase):
         candidates.append({'name': 'Made Up Café', 'aliases': []})
         def verify(q, c, corpus, key):
             made_up = c['name'].startswith('Made')
-            return {'valid': 0.95, 'mentions': {} if made_up else {'admissions': 2}, 'together': 0 if made_up else 1, 'wiki': None}
+            passage = {'source': 'The Tech', 'source_url': f'https://thetech.com/2024/03/01/{c["name"][-1]}', 'title': 'Coffee',
+                       'published': '2024-03-01', 'evidence_text': f'…grabbed coffee at {c["name"]}…'}
+            return {'valid': 0.95, 'mentions': {} if made_up else {'admissions': 2}, 'together': 0 if made_up else 1, 'wiki': None,
+                    'evidence': [] if made_up else [passage]}
         with patch.object(discover, 'brainstorm', return_value=candidates), patch.object(discover, 'verify', side_effect=verify):
             found = discover.discover_one(question, None, 'k', log=lambda m: None)
         self.assertEqual(len(found['answers']), 12)                                   # the unmentioned one is dropped
         self.assertEqual(found['answers'][0]['aliases'], ['Cafe 0'])                   # aliases students never write: dropped
+        record = found['answers'][0]['verification']                                   # why it was accepted, kept for audits
+        self.assertEqual((record['status'], record['confidence'], record['method'], record['validator_version']),
+                         ('supported', 0.95, 'student writing', discover.VALIDATOR_VERSION))
+        self.assertEqual(found['answers'][0]['url'], record['evidence'][0]['source_url'])   # the actual article, not a search
+        self.assertIn('Cafe 0', record['evidence'][0]['evidence_text'])
+        self.assertEqual(found['phrases'], ['coffee'])                                  # kept, so it can be reverified
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'discovered.json'
             path.write_text(json.dumps([found]))
             [spec] = families.discovered_specs(path)
         self.assertEqual((spec.family, spec.group, len(spec.entries)), ('lore', 'disc:food', 12))
         self.assertTrue(gen.trusted_source(spec.source_url) and all(gen.trusted_source(e.url) for e in spec.entries))
+
+    def test_ideas_not_reached_today_stay_queued_and_failures_are_retried(self):
+        import discover
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            sharpened = lambda ideas, existing, log: [{'idea': i, 'keep': i != 'bad', 'prompt': f'Name {i}.', 'what_counts': 'x',
+                                                        'phrases': ['p'], 'topic': 'food', 'reason': ''} for i in ideas]
+            calls = {'sharpen': 0}
+            def sharpen(ideas, existing, log):
+                calls['sharpen'] += 1
+                return sharpened(ideas, existing, log)
+            outcomes = iter([OSError('Liquid timed out'), None, {'id': 'disc:1', 'prompt': 'Name c.', 'what_counts': 'x',
+                                                                  'answers': [{}] * 9}] + [None] * 20)
+            def discover_one(question, corpus, key, log):
+                outcome = next(outcomes)
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return outcome
+            class Src:
+                def corpus(self):
+                    return None
+            with patch.object(discover, 'TRIED', base / 'tried.json'), patch.object(discover, 'SAVED', base / 'saved.json'), \
+                 patch.object(discover, '_llm', return_value=(propose_questions, 'groq', 'k')), \
+                 patch.object(judge, 'api_key', return_value='liquid'), patch('sources.Sources', Src), \
+                 patch.object(families, 'all_specs', return_value={}), patch.object(judge, 'RULES', base / 'rules.json'), \
+                 patch.object(discover, 'sharpen', side_effect=sharpen), patch.object(discover, 'discover_one', side_effect=discover_one):
+                discover.run(ideas=['a', 'b', 'bad', 'c', 'd'], max_questions=2, log=lambda m: None)
+                tried = json.loads((base / 'tried.json').read_text())
+                self.assertEqual({i: r['status'] for i, r in tried.items()},
+                                 {'a': 'retry', 'b': 'rejected', 'bad': 'rejected', 'c': 'queued', 'd': 'queued'})
+                discover.run(max_questions=2, log=lambda m: None)     # the queue is long enough: no new ideas, no sharpening
+                tried = json.loads((base / 'tried.json').read_text())
+                self.assertEqual(calls['sharpen'], 1)
+                self.assertEqual(tried['c']['status'], 'verified')     # yesterday's leftovers come first
+                self.assertEqual(tried['a']['attempts'], 1)
+                self.assertIn('a', discover.queue(tried))              # the network failure is still waiting
 
     def test_owner_ideas_are_read_from_the_idea_list(self):
         import discover
@@ -1114,7 +1160,45 @@ class GroqLimitTests(unittest.TestCase):
         capped = urllib.error.HTTPError(pq.API, 429, 'Too Many Requests', {'Retry-After': '36000'}, io.BytesIO(b'rate limit'))
         with patch('urllib.request.urlopen', side_effect=capped), patch('time.sleep', side_effect=AssertionError('slept')):
             with self.assertRaisesRegex(OSError, 'daily limit'):
-                pq.ask([{'role': 'user', 'content': 'hi'}], 'key')
+                pq.ask([{'role': 'user', 'content': 'hi'}], 'key', provider='groq')
+
+
+class LLMRoutingTests(unittest.TestCase):
+    """OpenAI does the work within its budgets; Groq takes over past them or when an OpenAI call fails."""
+
+    def setUp(self):
+        import propose_questions as pq
+        self.pq = pq
+        self.dir = tempfile.TemporaryDirectory()
+        self.patches = [patch.object(pq, 'LEDGER', Path(self.dir.name) / 'spend.json'),
+                        patch.object(pq, 'api_key', side_effect=lambda provider='groq': {'openai': 'o', 'groq': 'g', 'auto': 'o'}[provider])]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.dir.cleanup()
+
+    def test_openai_first_then_groq_past_the_budget(self):
+        calls = []
+        def one(messages, key, model, attempts, provider):
+            calls.append(provider)
+            return {'ok': provider}
+        with patch.object(self.pq, '_ask_one', side_effect=one):
+            self.assertEqual(self.pq.ask([]), {'ok': 'openai'})
+            self.pq._record('gpt-4.1-mini', {'prompt_tokens': 2_000_000, 'completion_tokens': 0})   # $0.80 today
+            self.assertEqual(self.pq.spent_openai()[0], 0.8)
+            self.assertEqual(self.pq.ask([]), {'ok': 'groq'})                                         # over the daily budget
+        self.assertEqual(calls, ['openai', 'groq'])
+
+    def test_a_failed_openai_call_falls_back_to_groq(self):
+        def one(messages, key, model, attempts, provider):
+            if provider == 'openai':
+                raise OSError('HTTP 429: insufficient_quota')
+            return {'ok': provider}
+        with patch.object(self.pq, '_ask_one', side_effect=one):
+            self.assertEqual(self.pq.ask([]), {'ok': 'groq'})
 
 
 class CorpusIndexTests(unittest.TestCase):
@@ -1527,3 +1611,184 @@ class PlayerDataTests(unittest.TestCase):
         self.assertFalse(judge.judges(question))
         ok, message = community.suggest({'id': 'p', 'date': '2026-12-15', 'questions': [question]}, 0, 'player-1', 'Someone Else')
         self.assertFalse(ok)
+
+
+class JudgedStatsTests(unittest.TestCase):
+    """Answers the judge accepted enter the same statistics as listed ones."""
+
+    def test_new_verified_answers_get_their_own_id_tally_and_log(self):
+        import answer_stats
+        with tempfile.TemporaryDirectory() as directory:
+            stats = Path(directory)
+            pack = {'date': '2026-12-15', 'questions': [{'id': 'disc:food', 'category': 'X', 'prompt': 'Name a café.',
+                                                         'answers': [[['Toscanini’s'], 10, {'id': 'a1'}]]}]}
+            key = answer_stats.record(pack, 0, 'result', answer='Mariposa Bakery', stats_dir=stats, judged='new',
+                                      points=85, seconds=6.234)
+            answer_stats.record(pack, 0, 'result', answer='Toscanini’s', stats_dir=stats, points=10, seconds=3)
+            answer_stats.record(pack, 0, 'result', answer=None, stats_dir=stats)
+            self.assertEqual(key, 'judged:disc:food:mariposa bakery')
+            counts = answer_stats.load_stats(stats)
+            self.assertEqual(counts[key]['picked'], 1)
+            self.assertEqual(counts['a1'], {'offered': 3, 'picked': 1})
+            self.assertEqual(answer_stats.load_questions(stats)['disc:food'],
+                             {'results': 3, 'listed': 1, 'new_verified': 1, 'timeouts': 1})
+            [line] = [json.loads(l) for l in (stats / 'judged-answers.jsonl').read_text().splitlines()]
+            self.assertEqual({k: line[k] for k in ('question_id', 'entity_id', 'answer_type', 'points', 'response_time')},
+                             {'question_id': 'disc:food', 'entity_id': key, 'answer_type': 'new_verified', 'points': 85,
+                              'response_time': 6.23})
+            self.assertEqual(answer_stats.incompleteness(stats)['disc:food']['missing_share'], 0.5)
+            self.assertIn('50% missing', ops.preview_text(dict(GAME_PACK, date='2026-12-16'), None, (),
+                                                         answer_stats.incompleteness(stats)))
+
+
+class CandidateSourceTests(unittest.TestCase):
+    """Discovery's candidates come from sources as well as the LLM, and evidence follows what is checked."""
+
+    def test_places_only_takes_known_tag_keys(self):
+        import places
+        self.assertEqual(places.clean_tags(['amenity=restaurant', 'Amenity=Cafe', 'name=x"];out;', 'shop=bakery']),
+                         ['amenity=restaurant', 'amenity=cafe', 'shop=bakery'])
+
+    def test_nominatim_stands_in_when_overpass_is_down(self):
+        import places
+        def get(url, data=None, timeout=30):
+            if 'overpass' in url:
+                raise places.PlacesUnavailable('502')
+            if '%5Brestaurant%5D' in url:
+                return [{'osm_type': 'node', 'osm_id': 7, 'lat': '42.3652', 'lon': '-71.1030', 'name': 'Zuzu',
+                         'category': 'amenity', 'type': 'restaurant', 'extratags': {'website': 'https://zuzu.example'},
+                         'address': {'house_number': '474', 'road': 'Massachusetts Avenue', 'city': 'Cambridge'}},
+                        {'osm_type': 'node', 'osm_id': 8, 'lat': '42.3652', 'lon': '-71.1030', 'name': 'A Bank',
+                         'category': 'amenity', 'type': 'bank'}]
+            return [{'lat': '42.3653', 'lon': '-71.1037'}]
+        with tempfile.TemporaryDirectory() as directory, patch.object(places, 'CACHE', Path(directory)), \
+             patch.object(places, '_get', side_effect=get), patch.object(places, '_LAST', {'nominatim': 0.0}):
+            [place] = places.nearby('Central Square, Cambridge, MA', ['amenity=restaurant'])
+        self.assertEqual((place['name'], place['kind'], place['address'], place['website']),
+                         ('Zuzu', 'restaurant', '474 Massachusetts Avenue, Cambridge', 'https://zuzu.example'))
+        self.assertIn('m from the centre of Central Square', places.evidence_text(place, 'Central Square'))
+
+    def test_location_is_checked_against_the_area_not_generic_phrases(self):
+        import discover
+        q = {'prompt': 'Name a restaurant in Central Square.', 'phrases': ['coffee shop'], 'area': 'Central Square, Cambridge, MA'}
+        self.assertEqual(discover.evidence_phrases(q), ['Central Square'])
+        self.assertEqual(discover.evidence_phrases({'phrases': ['free food']}), ['free food'])
+        q['nearby'] = [{'name': 'The Mad Monkfish', 'kind': 'restaurant', 'address': '', 'distance': 90, 'url': 'u', 'website': ''}]
+        self.assertIsNotNone(discover.place_record(q, {'name': 'Mad Monkfish', 'aliases': []}))
+        self.assertIsNone(discover.place_record(q, {'name': 'Flour Bakery', 'aliases': []}))
+        self.assertTrue(discover.accepted({'valid': 0.9, 'together': 0, 'wiki': None, 'mapped': True}))
+        self.assertFalse(discover.accepted({'valid': 0.5, 'together': 0, 'wiki': None, 'mapped': True}))
+
+    def test_candidates_from_every_source_are_merged_once(self):
+        import discover
+        merged = discover.merge_candidates(
+            [{'name': "Toscanini's Ice Cream", 'aliases': ['Tosci']}],
+            [{'name': "Toscanini's", 'aliases': [], 'from': 'OpenStreetMap'}, {'name': 'Zuzu', 'aliases': [], 'from': 'OpenStreetMap'}],
+            [{'name': 'the Zuzu', 'aliases': [], 'from': 'student writing'}])
+        self.assertEqual([(c['name'], c['from']) for c in merged],
+                         [("Toscanini's Ice Cream", 'LLM, OpenStreetMap'), ('Zuzu', 'OpenStreetMap, student writing')])
+
+    def test_names_near_the_phrases_in_several_documents_become_candidates(self):
+        import discover
+        docs = ['We went to Central Square for dinner at Mariposa Bakery. Once I got there it was closed.',
+                'Central Square has Mariposa Bakery and the Middle East.', 'Central Square: the Middle East again!',
+                'In Central Square I met Professor Smith once.']
+        index = corpus_module.Corpus(docs=[{'title': '', 'text': d, 'source': 'admissions'} for d in docs] +
+                                     [{'title': '', 'text': f'filler {i}', 'source': 'admissions'} for i in range(200)])
+        with patch.object(corpus_module, 'raw_texts', lambda indices: {i: docs[i] for i in indices if i < len(docs)}):
+            found = discover.writing_candidates({'prompt': 'Name a restaurant in Central Square.', 'phrases': [],
+                                                 'area': 'Central Square, Cambridge, MA'}, index)
+        self.assertEqual([c['name'] for c in found], ['Mariposa Bakery', 'Middle East'])   # in 2+ documents; no "Once I"
+
+
+class DiscoveryOnlyTests(unittest.TestCase):
+    """With the data-first generators off, only discovered and player questions exist, and only discovery tops up."""
+
+    def test_only_discovered_and_player_questions_are_candidates(self):
+        with patch.object(families, 'DATA_SOURCE_QUESTIONS', False), \
+             patch.object(families, 'discovered_specs', return_value=[families.Spec(
+                 id='disc:x', family='lore', category='', prompt='Name x.', source_title='', source_url='', entries=[],
+                 method='signal', scoring='', coverage='')]):
+            specs = families.all_specs(FakeSources(), dt.date(2026, 12, 15), log=lambda m: None)
+        self.assertEqual([s.id for ss in specs.values() for s in ss], ['disc:x'])
+
+    def test_every_top_up_round_is_discovery(self):
+        order = []
+        with tempfile.TemporaryDirectory() as directory, patch.object(families, 'DATA_SOURCE_QUESTIONS', False), \
+             patch.object(ops, 'notify', return_value=True):
+            ops.keep_supply(dt.date(2026, 12, 14), log=lambda m: None, src=object(), runway=lambda *a, **k: (3, []),
+                            all_specs=lambda *a, **k: {}, has_llm=True, state_path=Path(directory) / 's.json',
+                            discover=lambda max_questions, log=None: order.append(max_questions) or 1,
+                            propose=lambda *a, **k: self.fail('the pool-based proposer is off'))
+        self.assertEqual(order, [ops.DISCOVER_PER_DAY] * ops.TOP_UP_ROUNDS)
+
+
+class VerifiedReviewTests(unittest.TestCase):
+    """Discovered questions are reviewed as games only: the reviewer's doubts never change the score or the list."""
+
+    def test_discovered_questions_get_a_game_only_review(self):
+        entry = lambda i: families.Entry(key=f'k{i}', aliases=[f'House {i}'], url='u')
+        spec = lambda sid: families.Spec(id=sid, family='lore', category='', prompt=f'Name {sid}.', source_title='',
+                                         source_url='', entries=[entry(i) for i in range(8)], method='signal', scoring='', coverage='')
+        found, catalog = spec('disc:dorms'), spec('catalog:x')
+        prompts = []
+        def ask(messages, key, provider=None):
+            prompts.append(messages[1]['content'])
+            propose_questions.LAST.update(provider='groq', model=propose_questions.model_for('groq'))
+            game = {'n': 1, 'accessibility': 8, 'entertainment': 8, 'specificity': 8, 'diversity': 8, 'clarity': 8, 'depth': 8,
+                    'admin_wording': False, 'too_specific': False, 'reason': 'fun'}
+            if 'already been checked against evidence' in messages[1]['content']:
+                return {'reviews': [dict(game, doubts=[1], correctness=0, factual_error=True)]}
+            return {'reviews': [dict(game, correctness=6, factual_error=True, disputed=[1])]}
+        with tempfile.TemporaryDirectory() as directory, patch.object(quality, 'CACHE', Path(directory) / 'q.json'), \
+             patch.object(propose_questions, 'ask', side_effect=ask), patch.object(propose_questions, 'api_key', return_value='k'):
+            self.assertEqual(quality.review([catalog, found], log=lambda m: None), 2)
+            data = quality._load()
+            self.assertTrue(quality.verdict(found, data))                   # doubts and "factual_error" are ignored
+            self.assertIsNone(quality.verdict(catalog, data))               # still waits for its evidence check
+            self.assertEqual(data['disc:dorms']['doubts'], ['House 0'])
+            self.assertNotIn('correctness', data['disc:dorms']['scores'])
+            self.assertEqual(data['disc:dorms']['model'], 'groq:' + propose_questions.model_for('groq'))
+            self.assertIn('House 0', quality.note('disc:dorms', 'Name disc:dorms.'))
+        self.assertEqual(len(prompts), 2)                                    # one batch per rubric
+        self.assertNotIn('correctness', [p for p in prompts if 'already been checked' in p][0])
+
+
+class PlayerAnswerTests(unittest.TestCase):
+    """What players answered shows in the day's results, feeds similar questions, and inspires new ones."""
+
+    def test_judge_accepted_answers_show_in_results_without_typos(self):
+        pack = {'id': 'p1', 'date': '2026-12-15', 'questions': [{'prompt': 'Name a café.', 'answers': [[['Tosci'], 10, {}]]}]}
+        with tempfile.TemporaryDirectory() as directory:
+            path = judge._judged_path(pack, directory)
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({'p1:0': {
+                'mariposa': {'kind': 'new', 'name': 'Mariposa Bakery', 'tier': 'SENIOR'},
+                'mariposa bakery': {'kind': 'new', 'name': 'Mariposa Bakery', 'tier': 'SENIOR'},
+                'toscy': {'kind': 'listed', 'listed': 0}, 'my roommate': {'kind': 'none'}}}))
+            self.assertEqual(judge.also_accepted(pack, directory), {0: [['Mariposa Bakery', 85]]})
+
+    def test_similar_prompts_share_player_answers_as_candidates(self):
+        import discover
+        played = [{'prompt': 'Name a restaurant in Central Square.', 'accepted': ['Mariposa Bakery'], 'picked': ['Toscanini’s'],
+                   'suggested': ['Life Alive']},
+                  {'prompt': 'Name an MIT dorm.', 'accepted': ['Random Hall'], 'picked': [], 'suggested': []}]
+        found = discover.player_candidates('Name a café in Central Square.', played)
+        self.assertEqual([c['name'] for c in found], ['Mariposa Bakery', 'Life Alive'])
+        self.assertTrue(discover.similar('Name a restaurant in Central Square.', 'Name a restaurants near Central Square.'))
+        self.assertFalse(discover.similar('Name an MIT dorm.', 'Name a restaurant in Central Square.'))
+
+    def test_played_answers_become_idea_material_without_player_ids(self):
+        import discover
+        asked = []
+        def ask(messages, key, provider=None):
+            asked.append(messages[1]['content'])
+            return {'ideas': ['Name a bubble tea shop near MIT.', 'not an idea']}
+        played = [{'prompt': 'Name a restaurant in Central Square.', 'accepted': ['Kung Fu Tea', 'Tiger Sugar'], 'picked': [],
+                   'suggested': ['Boba Guys']}]
+        with patch.object(discover, '_llm', return_value=(propose_questions, 'auto', 'k')), \
+             patch.object(propose_questions, 'ask', side_effect=ask):
+            self.assertEqual(discover.player_ideas(played, log=lambda m: None), ['Name a bubble tea shop near MIT.'])
+        self.assertIn('Kung Fu Tea; Tiger Sugar', asked[0])
+        self.assertIn('Boba Guys', asked[0])
+        self.assertEqual(discover.player_ideas([], log=lambda m: None), [])
