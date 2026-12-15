@@ -49,6 +49,7 @@ DEFAULT_MODEL = 'openai/gpt-oss-120b'
 MAX_POOL = 400
 MAX_SHOWN = 150      # answers shown per call: Groq's free tier allows 8,000 tokens a minute
 PAUSE = 45           # seconds between pools, for the same limit
+MAX_WAIT = 120       # a rate-limit wait longer than this means the daily cap: give up instead of sleeping
 MIN_ANSWERS = 7
 
 
@@ -79,8 +80,12 @@ def ask(messages, key, model=None, attempts=4):
             return json.loads(match.group(0) if match else content)
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode('utf-8', 'replace')[:300]
+            wait = float(exc.headers.get('Retry-After') or 20 * (attempt + 1))
+            if exc.code == 429 and wait > MAX_WAIT:
+                # The daily request or token cap: waiting hours would stall the server's daily job.
+                raise OSError(f'Groq daily limit reached (resets in about {wait / 3600:.1f} hours): {detail}') from exc
             if exc.code == 429 and attempt < attempts - 1:
-                time.sleep(float(exc.headers.get('Retry-After') or 20 * (attempt + 1)))
+                time.sleep(wait)
                 continue
             if exc.code == 400 and 'json_validate_failed' in detail and attempt < attempts - 1:
                 use_format = False  # parse the JSON out of a plain reply instead
@@ -104,6 +109,8 @@ def pools(specs_by_family):
             return
         entries = list({e.key: e for s in members for e in s.entries}.values())
         out[pool_id] = (description, family, members[0], entries[:MAX_POOL])
+    union('slang', 'MIT slang, nicknames and jargon from the student-written H2GAMIT glossary, as "term — meaning"', 'lore',
+          [specs.get('h2gamit:slang')])
     union('clubs', 'MIT student clubs and groups (MIT Engage directory)', 'clubs',
           [s for i, s in specs.items() if i.startswith('clubs:cat:')])
     union('places', 'MIT campus places: buildings, libraries, lounges, dorms, landmarks', 'lore',
@@ -129,15 +136,22 @@ SYSTEM = ('You write questions for MIT Krillion, a daily trivia game for MIT stu
           'Reply with JSON only.')
 
 
-def shown(entries):
-    """The answers to show: the best-known first (by student mentions), at most MAX_SHOWN."""
-    return sorted(entries, key=lambda e: -(e.familiarity or 0))[:MAX_SHOWN]
+def shown(entries, limit=MAX_SHOWN):
+    """The answers to show: the best-known first (by student mentions), at most `limit`."""
+    return sorted(entries, key=lambda e: -(e.familiarity or 0))[:limit]
+
+
+WITH_MEANING = {'slang'}   # pools whose terms mean little without their definition
+
+
+def listing(entries, meaning=False):
+    return '\n'.join(f'{i}. {e.aliases[0][:60]}' + (f' — {e.detail[:60]}' if meaning and e.detail else '') for i, e in enumerate(entries))
 
 
 def propose_for_pool(pool_id, pool, avoid, key, per_pool=3):
     description, family, _, entries = pool
-    listing = '\n'.join(f'{i}. {e.aliases[0][:60]}' for i, e in enumerate(entries))
-    prompt = (f'Answer list: {description}.\n{listing}\n\n'
+    listing_text = listing(entries, pool_id in WITH_MEANING)
+    prompt = (f'Answer list: {description}.\n{listing_text}\n\n'
               f'Prompts already used or planned (do not repeat or paraphrase these):\n' + '\n'.join(f'- {p}' for p in avoid[:40]) +
               f'\n\nPropose up to {per_pool} NEW prompts. Each must pick out a clear subset of this list by a property students '
               'would recognise (a theme, a kind, a word in the name, what it is about, where it is), have at least 7 fitting '
@@ -149,11 +163,10 @@ def propose_for_pool(pool_id, pool, avoid, key, per_pool=3):
     return reply.get('questions', []) if isinstance(reply, dict) else []
 
 
-def verify(prompt, entries, key):
+def verify(prompt, entries, key, meaning=False):
     """Second pass: keep only the answers the model confirms fit the prompt."""
-    listing = '\n'.join(f'{i}. {e.aliases[0]}' for i, e in enumerate(entries))
     reply = ask([{'role': 'system', 'content': SYSTEM},
-                 {'role': 'user', 'content': f'Prompt: "{prompt}"\nCandidate answers:\n{listing}\n\nWhich numbers truly fit the '
+                 {'role': 'user', 'content': f'Prompt: "{prompt}"\nCandidate answers:\n{listing(entries, meaning)}\n\nWhich numbers truly fit the '
                                              'prompt? Be strict: drop anything doubtful. JSON: {"fit": [numbers]}'}], key)
     fit = reply.get('fit', []) if isinstance(reply, dict) else []
     return [entries[i] for i in fit if isinstance(i, int) and 0 <= i < len(entries)]
@@ -176,12 +189,25 @@ def all_prompts(specs_by_family, history):
     return prompts
 
 
-def check(prompt, answers, pool_entries, known_prompts):
+# Words that only repeat what kind of thing an answer is: "an MIT club with “Club” in its name" says nothing.
+GENERIC_NAME_WORDS = {'club', 'clubs', 'society', 'societies', 'group', 'groups', 'association', 'team', 'teams', 'organization',
+                      'organizations', 'committee', 'council', 'mit', 'the', 'student', 'students', 'class', 'classes', 'hack', 'hacks'}
+
+
+def check(prompt, answers, pool_entries, known_prompts, pool_id=''):
     """Automatic rejection reasons, or None."""
     if not re.match(r'^Name\b', prompt) or len(prompt) > 90:
         return 'prompt must start with "Name" and be short'
-    if re.search(r'(?i)wikipedia|\btitle|\blist(ed)?\b|\bletters?\b|starts? with|ends? with|\bspelled|word count|\bwords?\b', prompt):
+    # A word in a class title ("with “Energy” in its title") is about what the class covers; elsewhere titles and
+    # spelling are about the data, not MIT.
+    about_titles = r'\btitle|\bwords?\b' if not pool_id.startswith('classes:') else r'(?!x)x'
+    if re.search(r'(?i)wikipedia|\blist(ed)?\b|\bletters?\b|starts? with|ends? with|\bspelled|word count|' + about_titles, prompt):
         return 'about the data, not about MIT'
+    quoted = {w.lower() for w in re.findall(r'[“"‘\']([^”"’\']+)[”"’\']', prompt)}
+    names = [gen.normalize_alias(a.aliases[0]) if hasattr(a, 'aliases') else gen.normalize_alias(str(a)) for a in answers]
+    for word in GENERIC_NAME_WORDS & (quoted | {w.lower() for w in re.findall(r'[A-Za-z]+', prompt)}):
+        if word in quoted or names and all(word in n.split() for n in names):
+            return f'too simple: picks answers by the generic word “{word}” in their names'
     if len(answers) < MIN_ANSWERS:
         return f'only {len(answers)} answers fit'
     if len(answers) > 0.8 * len(pool_entries):
@@ -209,7 +235,7 @@ def propose(count, log=print, auto_approve=True, src=None, specs=None):
     before = len(kept)
     for n, pool_id in enumerate(order):
         description, family, source_spec, entries = available[pool_id]
-        entries = shown(entries)
+        entries = shown(entries, MAX_SHOWN * 2 // 3 if pool_id in WITH_MEANING else MAX_SHOWN)   # definitions cost tokens
         if n:
             time.sleep(PAUSE)
         log(f'Pool {pool_id} ({len(entries)} answers shown)')
@@ -223,11 +249,11 @@ def propose(count, log=print, auto_approve=True, src=None, specs=None):
         for idea in ideas:
             prompt = ' '.join(str(idea.get('prompt', '')).split())
             picked = [entries[i] for i in dict.fromkeys(idea.get('answers', [])) if isinstance(i, int) and 0 <= i < len(entries)]
-            reason = check(prompt, picked, entries, known)
+            reason = check(prompt, picked, entries, known, pool_id)
             if not reason:
                 time.sleep(PAUSE / 3)
-                picked = verify(prompt, picked, key)
-                reason = check(prompt, picked, entries, known)
+                picked = verify(prompt, picked, key, pool_id in WITH_MEANING)
+                reason = check(prompt, picked, entries, known, pool_id)
             if reason:
                 log(f'  rejected: {prompt!r}: {reason}')
                 if prompt:  # remembered, so the same idea is not proposed again
@@ -268,6 +294,42 @@ def top_up(min_everyday=60, pools_per_run=8, log=print):
     return propose(pools_per_run, log=log, src=src, specs=specs)
 
 
+SLANG_PROMPT = 'Name a piece of MIT slang or jargon.'
+
+
+def check_glossary(log=print, batch=90, pause=PAUSE):
+    """Ask the LLM, once, which H2GAMIT glossary terms fit SLANG_PROMPT. It can only drop terms, never add
+    them. The answers are saved in data/proposals/glossary-fit.json ({term: true or false}); terms
+    already checked are not asked again."""
+    key = api_key()
+    if not key:
+        raise SystemExit('GROQ_API_KEY is not set in .env')
+    import families
+    url, rows = Sources().glossary()
+    path = families.GLOSSARY_FIT
+    fit = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+    todo = [(t, d) for t, d in rows if t not in fit]
+    for start in range(0, len(todo), batch):
+        if start:
+            time.sleep(pause)
+        part = todo[start:start + batch]
+        listing = '\n'.join(f'{i}. {t} — {d[:70]}' for i, (t, d) in enumerate(part))
+        reply = ask([{'role': 'system', 'content': SYSTEM},
+                     {'role': 'user', 'content': f'Prompt: "{SLANG_PROMPT}"\nCandidate answers, from a student-written MIT glossary '
+                                                 f'(term — meaning):\n{listing}\n\nWhich numbers would MIT students recognize as MIT-specific '
+                                                 'slang, nicknames or jargon? Drop ordinary words used in their normal sense, generic '
+                                                 'academic or administrative terms (professor, GPA, dean), things not specific to MIT, and '
+                                                 'anything crude or offensive. Be strict. JSON: {"fit": [numbers]}'}], key)
+        keep = {i for i in (reply.get('fit', []) if isinstance(reply, dict) else []) if isinstance(i, int)}
+        for i, (term, _) in enumerate(part):
+            fit[term] = i in keep
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(fit, ensure_ascii=False, indent=1), encoding='utf-8')
+        log(f'Checked {min(start + batch, len(todo))} of {len(todo)} glossary terms')
+    log(f'{sum(fit.values())} of {len(fit)} glossary terms fit "{SLANG_PROMPT}"')
+    return fit
+
+
 def review():
     for p in load('pending'):
         print(f'{p["id"]}  [{p["pool"]}] {p["prompt"]}  ({len(p["answers"])} answers)')
@@ -295,8 +357,11 @@ def main():
     group.add_argument('--review', action='store_true')
     group.add_argument('--approve', nargs='+')
     group.add_argument('--reject', nargs='+')
+    group.add_argument('--glossary', action='store_true', help='check the H2GAMIT glossary terms for the slang question (one time)')
     args = parser.parse_args()
-    if args.review:
+    if args.glossary:
+        check_glossary()
+    elif args.review:
         review()
     elif args.approve:
         decide(args.approve, True)

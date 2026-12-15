@@ -36,7 +36,7 @@ The game works like Krillion. Answer sets are merged from real sources, and rari
 | Red Line stops | Wikipedia's Red Line stations category |
 | People, hacks, lore, news | Wikidata, Wikipedia, IHTFP Hack Gallery, MIT News |
 
-Whether a question is everyday or deep is measured, not labelled. A question is everyday when at least seven of its answers each appear in at least three MIT student blog posts. Everyday questions are spread across topics: at most one per-course professor or class question, one club question and one Greek-life question a day.
+Whether a question is everyday or deep is measured, not labelled. A question is everyday when at least seven of its answers each have a familiarity of at least 3 (about three mentions across the student blogs, The Tech and H2GAMIT; see below). Everyday questions are spread across topics: at most one per-course professor or class question, one club question and one Greek-life question a day.
 
 Questions never repeat. `generate_daily.py` skips any question whose id or prompt has been published before, any near-paraphrase of a published prompt ("Name a dorm at MIT" vs "Name an MIT dorm"), and any question where more than half of the answers already appeared in one earlier question. When unused everyday questions run short, deep questions fill the day. When fewer than seven never-asked questions remain, the generator stops with `OutOfQuestions` instead of reusing one. Check the runway often:
 
@@ -44,13 +44,20 @@ Questions never repeat. `generate_daily.py` skips any question whose id or promp
 python3 generate_daily.py --inventory
 ```
 
+**Question style.** Questions should be answerable from MIT life, not from knowing a date:
+
+* hacks are asked by decade ("Name an MIT hack from the 2000s"), never by single year;
+* people questions are never split by birth year;
+* classes can be asked by a word in their titles ("Name a Course 2 class with “Design” in its title"), built from the catalog: one question per distinctive word shared by at least 8 titles, and at most one such question a day;
+* at most two club questions a day (each covers its own Engage category), and one of every other topic.
+
 ### New everyday questions from an LLM
 
 `propose_questions.py` uses an LLM the way Krillion does: it helps write prompts, and the facts still come from data.
 
-1. The LLM sees one sourced answer pool, such as MIT Engage clubs, campus places, dining, a course's classes or hacks, plus the prompts already used. It proposes prompts that pick out part of the pool, such as "Name a hack that appeared in Lobby 7".
+1. The LLM sees one sourced answer pool, such as MIT Engage clubs, campus places, dining, a course's classes, hacks or MIT slang (shown with each term's meaning), plus the prompts already used. It proposes prompts that pick out part of the pool, such as "Name a hack that appeared in Lobby 7".
 2. It answers with numbers from the pool, so it can't invent answers. A second pass drops any chosen answer that doesn't fit.
-3. Proposals are rejected automatically if they have fewer than 7 answers, cover nearly the whole pool, paraphrase an existing prompt, or are about the data ("…whose Wikipedia title…") instead of MIT.
+3. Proposals are rejected automatically if they have fewer than 7 answers, cover nearly the whole pool, paraphrase an existing prompt, are about the data ("…whose Wikipedia title…") instead of MIT, or pick answers by a generic word in their names ("an MIT club with “Club” in its name", "Name an MIT society" when every answer is a "… Society"). A word in a class title is fine: "a Course 22 class that mentions “Energy”" says what the classes cover.
 4. Everything that passes is approved automatically and joins the rotation. Answers are looked up in today's sources (anything no longer there is dropped), and rarity is still measured from student posts and player answers.
 
 The server tops up the supply on its own (see "Daily emails and the 11-day supply" below). You can also run it by hand, hold proposals for review, or withdraw one:
@@ -64,14 +71,68 @@ python3 propose_questions.py --reject llm:2e5a8ec694   # withdraw a proposal (he
 
 The free Groq tier allows 8,000 tokens a minute, so each call shows the pool's 150 best-known answers and the script pauses between pools. Five everyday questions a day with no repeats needs about 35 new everyday questions a week. Sources that change on their own (MIT News each week, the catalog's instructors each term, new hacks and clubs) help, and the proposer does the rest.
 
-### The familiarity corpus
+### Editorial quality gate
 
-`corpus.py` downloads the MIT Admissions blogs: about 7,900 posts written by students since 2004. It uses the site's public WordPress posts API, 100 posts per request; robots.txt allows this and excludes only search pages. Only plain text is kept, in `data/corpus/`, which is not served. Run it again to add new posts:
+A question can be correct and still be a poor game question, so before any question is published an LLM reviews it once (`quality.py`) and the verdict is cached in `data/proposals/quality.json`:
+
+| Dimension | Weight | Asked |
+|---|---|---|
+| accessibility | 30 | Could an ordinary MIT student answer within 25 seconds? |
+| correctness | 25 | Do the listed answers all truly satisfy the question as worded? |
+| entertainment | 20 | Would students enjoy answering and comparing results? |
+| specificity | 15 | Does going to MIT give a real advantage? |
+| diversity | 10 | Are there enough genuinely distinct answers? |
+
+A question needs at least 80 out of 100 and no factual error. The LLM only judges; it never writes questions or answers. Pack building reviews a candidate the first time it comes up; the daily job also reviews about 50 of the waiting questions a day (10 requests), and the 11-day supply check counts only questions that have not failed. Without an LLM (no key, or Groq's daily limit), unreviewed questions are allowed, so the game never stalls. A changed wording is reviewed again.
 
 ```sh
-python3 corpus.py                       # fetch new posts (the first run takes about 80 requests)
-python3 corpus.py "baker house" 6.006   # how many posts mention each phrase
+python3 quality.py --show            # every verdict, lowest score first, with the reason
+python3 quality.py --block SPEC_ID   # never publish it
+python3 quality.py --allow SPEC_ID   # publish it anyway
 ```
+
+Checks against the sources themselves catch what a review can't: a Greek group listed as former is dropped if it is active today (on Wikipedia's active list or MIT Engage's FSILG directory), classes that share a title (2.14 and 2.140 meet together) are one answer that either number or the title names, and catalog instructor questions say "someone who teaches a Course 18 class", which is what the catalog shows, rather than "professor".
+
+### Campus and Boston geography
+
+Four questions about where things are, each from its own source. A source that fails only drops its own question.
+
+| Question | Source | Rarity |
+|---|---|---|
+| Name a sculpture or public artwork on MIT's campus. | MIT List Visual Arts Center public art collection; works in its Architecture collection (Kresge, the dorms) are left out, and so are news cards | the artist's full name anywhere; titles (often everyday words like "Here-There") only in posts about art |
+| Name an MIT graduate residence. | MIT Graduate Housing: the residences it links with "Details" | student mentions |
+| Name a bridge over the Charles between Boston and Cambridge. | Wikipedia's list of crossings, from the harbor up to the Watertown Dam (the basin past MIT); tunnels and dams are left out. Nicknames come from Wikipedia redirects ("Smoot Bridge", "Mass Ave Bridge") | student mentions |
+| Name a country or region where MISTI sends MIT students. | MISTI's Locations menu; joint programs are split ("Argentina & Uruguay") | mentions in posts that also mention MISTI |
+
+Makerspaces were considered, but MIT's current list (make.mit.edu, design.mit.edu) is only available through a JavaScript app or behind a bot check, and the Project Manus site is an outdated archive.
+
+### MIT slang
+
+"Name a piece of MIT slang or jargon." takes its answers from the glossary in How to Get Around MIT (H2GAMIT), written by students. The glossary also lists generic words (professor, GPA) and a few crude ones, so each term counts only after a one-time LLM check keeps it. The LLM can drop terms but never add any, and a word filter blocks crude terms even if the check let them through. Without the check there is no slang question.
+
+```sh
+python3 propose_questions.py --glossary   # one time; only new glossary terms are checked on later runs
+```
+
+The results are in `data/proposals/glossary-fit.json` (`{"term": true or false}`). Edit a value to overrule the LLM. Slang such as "tool" or "punt" is ordinary English elsewhere, so a term's rarity counts only the student posts and Tech articles that talk about MIT lingo (slang, jargon, lingo, vocabulary, glossary). Each answer in the results shows the glossary's definition.
+
+### The familiarity corpus
+
+`corpus.py` keeps plain text from three public sources, each allowed by its site's robots.txt, in `data/corpus/` (not served, not in git). The text is only counted, never shown:
+
+| Source | What | How it is fetched |
+|---|---|---|
+| `admissions` | MIT Admissions blogs: about 7,900 posts written by students since 2004 | the site's WordPress posts API, 100 posts per request |
+| `thetech` | The Tech, MIT's student newspaper, from 2006 (volume 126) on: news, campus life, opinion, arts, sports | the issue index, then each issue's article pages, one page a second; resumable, each issue is saved as it is read |
+| `h2gamit` | How to Get Around MIT, the student guide: about 30 chapters including housing, hacking, activities and a slang glossary | the chapter pages on web.mit.edu, replaced on each run |
+
+```sh
+python3 corpus.py                       # fetch what is new in every source (The Tech's first run takes a couple of hours)
+python3 corpus.py --source thetech      # one source (or a comma-separated list)
+python3 corpus.py "baker house" 6.006   # how many documents mention each phrase
+```
+
+Familiarity is counted in blog-post units: each blog post mentioning an answer counts 1; each Tech article counts 1, scaled down when the Tech archive is bigger than the blogs (so neither source wins by size alone, and a partly fetched archive never counts extra); a mention anywhere in H2GAMIT adds 3. Answer details say where an answer was found, for example "Mentioned in 12 MIT student blog posts, 30 Tech articles and H2GAMIT".
 
 Only distinctive aliases are counted: phrases, subject numbers, and words that aren't ordinary English. For example, "Baker House" counts but plain "baker" doesn't, and "Professor Bell" counts but "A. Bell" doesn't.
 
@@ -79,7 +140,7 @@ Only distinctive aliases are counted: phrases, subject numbers, and words that a
 
 Answers are ordered from most to least common, and points climb with rarity: FROSH 10, SOPHOMORE 30, JUNIOR 60, SENIOR 85 and one BRASS RAT (100). Tier names live in the `TIERS` table in `app.js`. Commonness is measured:
 
-* **Student mentions** (70% of the rank): how many MIT student blog posts mention the answer.
+* **Student mentions** (70% of the rank): familiarity from the student blogs, The Tech and H2GAMIT.
 * **The source's own signal** (30%, and tie-breaks): Wikipedia pageviews for people and organizations; for classes, how many other classes require them; for instructors, how required their classes are; the Hack Gallery's "Best of" picks; MIT News tag counts.
 * **Players' answers** override both once an answer has been offered to 25 players (`data/stats/answers.json`).
 
@@ -168,14 +229,14 @@ Without them, the server prints each code in its terminal so you can test locall
 
 ### Packs
 
-The server prepares tomorrow's pack in the background after 6 pm Eastern and saves it to `data/packs-v2/YYYY-MM-DD.json`; otherwise the first request of the day builds it (a cold build can take a few minutes because Wikipedia rate-limits). Packs are immutable. To replace a day nobody has played yet (for example after the preview email shows a problem), run `python3 generate_daily.py --date 2026-12-15 --replace`: the old pack moves to `data/packs-retired/` and its questions still count as asked. If every source is unavailable, the server freezes a labeled, tier-validated starter pack for that day and emails an URGENT alert. The game needs the server: opening `index.html` on its own shows "can't reach the game server". For multiple server instances, use shared durable storage and a single generation job.
+The server prepares tomorrow's pack in the background after 6 pm Eastern and saves it to `data/packs-v2/YYYY-MM-DD.json`; otherwise the first request of the day builds it (a cold build can take a few minutes because Wikipedia rate-limits). Packs are immutable. To replace a day nobody has played yet (for example after the preview email shows a problem), run `python3 generate_daily.py --date 2026-12-15 --replace`. A future day's pack (nobody has played it) moves to `data/archive/unplayed/` and its questions stay available; a day already played moves to `data/packs-retired/`, and its questions count as asked. If every source is unavailable, the server freezes a labeled, tier-validated starter pack for that day and emails an URGENT alert. The game needs the server: opening `index.html` on its own shows "can't reach the game server". For multiple server instances, use shared durable storage and a single generation job.
 
 ### Daily emails and the 11-day supply
 
 Every 30 minutes the server's background job (`ops.py`) checks:
 
 1. **Today's pack** exists. If it fell back to the starter bank, you get an URGENT email.
-2. **The supply**, once a day: the next 11 days must each be able to get a full pack (five everyday questions and two deep ones) without repeating anything. `generate_daily.py --runway` runs the same check by hand; it simulates the picks without fetching anything. If fewer than 11 days are ready, the job asks the LLM for more (up to 3 rounds of 8 pools). If the supply is still short, you get an URGENT email listing each day and what the LLM managed.
+2. **The supply**, once a day: the next 11 days must each be able to get a full pack (five everyday questions and two deep ones) without repeating anything. `generate_daily.py --runway` runs the same check by hand; it simulates the picks without fetching anything. If fewer than 11 days are ready, the job asks the LLM for more (up to 2 rounds of 8 pools, about 64 of the free Groq tier's 100 daily requests; if Groq's daily cap is reached, the job stops waiting and says so in the alert). If the supply is still short, you get an URGENT email listing each day and what the LLM managed.
 3. **Tomorrow's pack**, from 6 pm Eastern. If it can't be built, you get an URGENT email; it is retried every 30 minutes.
 4. **The preview**: once tomorrow's pack exists, `ADMIN_EMAIL` gets every question with its answers by tier, the supply count and the `--replace` command.
 

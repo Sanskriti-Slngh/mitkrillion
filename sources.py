@@ -370,7 +370,8 @@ class Sources:
         ids = sorted(people)
         for i in range(0, len(ids), 200):
             values = ' '.join('wd:' + q for q in ids[i:i + 200])
-            rows = self.sparql(f'SELECT ?p ?pLabel ?s ?article ?birth WHERE {{ VALUES ?p {{ {values} }} ?p wikibase:sitelinks ?s. '
+            # Real people only (instance of human): Wikidata also says fictional characters like Tony Stark went to MIT.
+            rows = self.sparql(f'SELECT ?p ?pLabel ?s ?article ?birth WHERE {{ VALUES ?p {{ {values} }} ?p wdt:P31 wd:Q5; wikibase:sitelinks ?s. '
                                '?article schema:about ?p; schema:isPartOf <https://en.wikipedia.org/>. OPTIONAL { ?p wdt:P569 ?birth } '
                                'SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } }')
             for row in rows:
@@ -409,6 +410,105 @@ class Sources:
         return cached[course]
 
     # ---- everyday campus lists (MIT's own pages) --------------------------
+    PUBLIC_ART = 'https://listart.mit.edu/art-artists/public-art'
+
+    def public_art(self, max_pages=12):
+        """MIT's public art collection (MIT List Visual Arts Center): [(url, artist, title, year)].
+        Each work is a card: the artist in the card title, "Title, Year" in its subtitle."""
+        text = lambda value: ' '.join(htmllib.unescape(re.sub(r'<[^>]+>', ' ', value)).split())
+        works, seen = [], set()
+        for page in range(max_pages):
+            listing = self.fetch(f'{self.PUBLIC_ART}?page={page}', 30 * DAY)
+            cards = re.findall(r'<a href="(/art-artists/[a-z0-9-]+)"[^>]*card--collection-item__link.*?card__title__inner">(.*?)</span>'
+                               r'.*?card__subtitle[^>]*>(.*?)</div>', listing, re.S)
+            fresh = [c for c in cards if c[0] not in seen]
+            if not fresh:
+                break
+            for href, artist, subtitle in fresh:
+                seen.add(href)
+                match = re.match(r'(.*?),\s*(\d{4}(?:\s*[/–-]\s*\d{2,4})?)$', text(subtitle))
+                # A work reads "Title, 1965". A news card names the artist in its headline: not a work.
+                if match and text(artist).lower() not in match.group(1).lower():
+                    works.append(('https://listart.mit.edu' + href, text(artist), match.group(1).strip(), match.group(2)))
+        return works
+
+    def public_art_collection(self, url):
+        """Which part of the public art collection a work belongs to (for example "Architecture"), from its own page."""
+        page = self.fetch(url, 30 * DAY)
+        found = re.search(r'field--name-field-collection[^>]*>(.*?)</div>', page, re.S)
+        return ' '.join(htmllib.unescape(re.sub(r'<[^>]+>', ' ', found.group(1))).split()) if found else ''
+
+    MISTI = 'https://misti.mit.edu/programs'
+
+    def misti_locations(self):
+        """MISTI's country and regional programs, from its Locations menu: [(name, url)]."""
+        page = self.fetch(self.MISTI, 30 * DAY)
+        start = page.find('view-programs-menu')
+        if start < 0:
+            return []
+        end = page.find('id="nav-menu-', start)   # the next menu panel
+        return [(' '.join(htmllib.unescape(re.sub(r'<[^>]+>', ' ', label)).split()), urllib.parse.urljoin(self.MISTI, href))
+                for href, label in re.findall(r'<a href="([^"]+)"[^>]*>(.*?)</a>', page[start:end], re.S)]
+
+    GRAD_HOUSING = 'https://graduatehousing.mit.edu/'
+
+    def graduate_residences(self):
+        """MIT graduate residences: the pages MIT Graduate Housing links with "Details": [(name, url)]."""
+        page = self.fetch(self.GRAD_HOUSING, 30 * DAY)
+        links = re.findall(r'href="(https://graduatehousing\.mit\.edu/[a-z0-9-]+/)"[^>]*>(.*?)</a>', page, re.S)
+        clean = lambda label: ' '.join(htmllib.unescape(re.sub(r'<[^>]+>', ' ', label)).split())
+        details = {url for url, label in links if clean(label).startswith('Details')}
+        names = {}
+        for url, label in links:
+            if url in details and clean(label) and not clean(label).startswith('Details'):
+                names.setdefault(url, clean(label))
+        return [(name, url) for url, name in names.items()]
+
+    def charles_crossings(self):
+        """Crossings of the Charles River Basin, from the harbor up to the Watertown Dam, from Wikipedia's
+        list of crossings (which runs from the mouth upstream): [(name, Wikipedia title or None)]."""
+        text = self.wiki_api(action='parse', page='List of crossings of the Charles River', prop='wikitext')['parse']['wikitext']
+        start = text.find('{|')
+        table = text[start:text.find('\n|}', start)]
+        out = []
+        for row in table.split('\n|-')[1:]:
+            cells = [c for c in re.split(r'\n\|', '\n' + row.strip()) if c.strip() and not c.lstrip().startswith('!')]
+            cells = [c for c in cells if not re.match(r'\s*(?:rowspan[^|]*\|\s*)?\[\[File:', c)]
+            if not cells:
+                continue
+            cell = re.sub(r'<ref[^>]*/>|<ref.*?</ref>', '', cells[0], flags=re.S)
+            cell = re.sub(r'^\s*(?:rowspan|colspan|style|align)[^|]*\|', '', cell)
+            targets = re.findall(r'\[\[([^|\]]+)', cell)   # the link naming the crossing, not e.g. the transit line it carries
+            link = next((t for t in targets if re.search(r'(?i)bridge|viaduct|dam|footbridge', t)), targets[0] if targets else None)
+            name = re.sub(r'\[\[(?:[^|\]]*\|)?([^\]]*)\]\]', r'\1', cell)
+            name = ' '.join(re.sub(r"'{2,3}|\{\{[^}]*\}\}", '', name).split())
+            if not name or 'px' in name:
+                continue
+            out.append((name, link.strip() if link else None))
+            if name.lower().startswith('watertown dam'):   # the head of the basin
+                break
+        return out
+
+    def wiki_redirects(self, title):
+        """Other names Wikipedia redirects to an article (for example a bridge's nickname)."""
+        data = self.wiki_api(ttl=30 * DAY, action='query', titles=title, prop='redirects', rdlimit='100', redirects='1')
+        return [r['title'] for p in data.get('query', {}).get('pages', []) for r in p.get('redirects', [])
+                if ':' not in r['title']]   # not user drafts or other namespaces
+
+    GLOSSARY = 'https://web.mit.edu/mniwheat/www/online_ver/Glossary/Glossary.html'
+
+    def glossary(self):
+        """MIT slang and jargon from the How to Get Around MIT glossary (student-written): (url, [(term, definition)]).
+        Each entry is a table row: the term in the first cell, its definition in the next."""
+        page = self.fetch(self.GLOSSARY, 30 * DAY)
+        text = lambda cell: ' '.join(htmllib.unescape(re.sub(r'<[^>]+>', ' ', cell)).split())
+        rows = []
+        for row in re.findall(r'<tr[^>]*>(.*?)</tr>', page, re.S):
+            cells = re.findall(r'<td[^>]*>(.*?)</td>', row, re.S)
+            if len(cells) >= 2 and text(cells[0]):
+                rows.append((text(cells[0]), text(' '.join(cells[1:]))))
+        return self.GLOSSARY, rows
+
     def residences(self):
         """Undergraduate residences from MIT Housing: [(name, url)]."""
         page = self.fetch('https://housing.mit.edu/residences', 7 * DAY)

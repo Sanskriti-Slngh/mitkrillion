@@ -1,6 +1,7 @@
 import collections
 import datetime as dt
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,6 +14,13 @@ import corpus as corpus_module
 import families
 import game
 import generate_daily as gen
+import propose_questions
+import quality
+
+# Tests never call the real LLM or read the real editorial verdicts.
+_TEST_DIR = tempfile.TemporaryDirectory()
+patch.object(propose_questions, 'api_key', return_value=None).start()
+patch.object(quality, 'CACHE', Path(_TEST_DIR.name) / 'quality.json').start()
 import ops
 import ratelimit
 import server
@@ -191,9 +199,23 @@ class DailyPackTests(unittest.TestCase):
         everyday = [q for q in pack['questions'] if q['depth'] == 'everyday']
         self.assertEqual(len(everyday), gen.EVERYDAY_PER_DAY)
         courses = [q for q in everyday if q['id'].startswith('course:')]
-        clubs = [q for q in everyday if q['id'].startswith('clubs:cat:')]
+        clubs = [q for q in pack['questions'] if q['id'].startswith(('clubs:cat:', 'clubs:type:')) or q.get('family') == 'clubs' and q['id'].startswith('llm:')]
         self.assertLessEqual(len(courses), 1)
-        self.assertLessEqual(len(clubs), 1)
+        self.assertLessEqual(len(clubs), 2)                                   # two club questions a day at most
+        self.assertEqual(len({q['id'] for q in clubs}), len(clubs))          # each from its own category
+
+    def test_llm_club_questions_share_the_club_limit(self):
+        spec = lambda i, group: families.Spec(id=i, family='clubs', category='', prompt=i, source_title='', source_url='',
+                                              entries=[], method='signal', scoring='', coverage='', group=group)
+        candidates = [spec('clubs:cat:1', 'clubs'), spec('llm:a', 'llm:clubs'), spec('clubs:cat:2', 'clubs'), spec('greek:x', 'greek')]
+        taken = []
+        gen.pick(candidates, 4, collections.Counter(), lambda s: taken.append(s.id) or True)
+        self.assertEqual(taken, ['clubs:cat:1', 'llm:a', 'greek:x'])      # a third club question waits for another day
+        hack = families.Spec(id='llm:h', family='hacks', category='', prompt='', source_title='', source_url='', entries=[],
+                             method='signal', scoring='', coverage='', group='llm:hacks')
+        self.assertEqual(gen.topic(hack), 'hacks')                         # one hack question a day, the LLM's included
+        self.assertTrue(families.UMBRELLA.search('Interfraternity Council'))
+        self.assertFalse(families.UMBRELLA.search('Student House'))
 
     def test_depth_is_measured_from_student_posts(self):
         specs = families.all_specs(self.src, self.day, log=lambda m: None)
@@ -807,3 +829,275 @@ class PrivacyPageTests(unittest.TestCase):
         page = (server.ROOT / 'privacy.html').read_text()
         for words in ('DELETE MY DATA', 'not stored', 'Groq', 'Anyone who taps your name', '{{CONTACT}}'):
             self.assertIn(words, page)
+
+
+class CorpusSourceTests(unittest.TestCase):
+    def test_sources_are_weighed_and_named(self):
+        docs = ([{'id': n, 'title': '', 'text': 'Baker House again', 'source': 'admissions'} for n in range(4)]
+                + [{'id': f't{n}', 'title': '', 'text': 'Baker House news', 'source': 'thetech'} for n in range(8)]
+                + [{'id': 'g', 'title': '', 'text': 'Baker House has a piano', 'source': 'h2gamit'}])
+        c = corpus_module.Corpus(docs=docs)
+        self.assertEqual(c.mentions(['Baker House']), {'admissions': 4, 'thetech': 8, 'h2gamit': 1})
+        # 8 Tech articles count as 4 (The Tech is twice the blogs' size here), plus the H2GAMIT bonus.
+        self.assertEqual(c.familiarity(['Baker House']), 4 + 4 + corpus_module.H2GAMIT_BONUS)
+        self.assertEqual(c.describe(c.mentions(['Baker House'])), 'Mentioned in 4 MIT student blog posts, 8 Tech articles and H2GAMIT')
+        small = corpus_module.Corpus(docs=docs[:4] + docs[4:5])
+        self.assertEqual(small.familiarity(['Baker House']), 5)            # a small Tech archive never counts extra
+        self.assertEqual(small.describe({'thetech': 1}), 'Mentioned in 1 Tech article')
+
+
+class SlangTests(unittest.TestCase):
+    ROWS = [('tool', 'v. To work hard.'), ('punt', 'To skip something.'), ('IHTFP', 'I Hate This F***ing Place, or I Have Truly Found Paradise.'),
+            ('“Hahvahd”', 'The school up the river.'), ('Bubble [Effect]', 'Not knowing the news.'), ('professor', 'Teaches.'),
+            ('clusterfuck', 'A mess.'), ('Smoot', 'A unit of length.'), ('frosh', 'A first-year.'), ('Quantum ___', 'Anything.'),
+            ('hosed', 'Swamped with work.'), ('Brass Rat', 'The class ring.')]
+
+    class Src:
+        def __init__(self, docs):
+            self._corpus = corpus_module.Corpus(docs=docs)
+
+        def glossary(self):
+            return 'https://web.mit.edu/glossary.html', SlangTests.ROWS
+
+        def corpus(self):
+            return self._corpus
+
+    def test_terms_need_the_fit_check_and_crude_ones_never_count(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'glossary-fit.json'
+            with patch.object(families, 'GLOSSARY_FIT', path):
+                self.assertEqual(families.slang_specs(self.Src([])), [])            # no check, no question
+                path.write_text(json.dumps({t: t != 'professor' for t, _ in self.ROWS}))
+                spec, = families.slang_specs(self.Src([]))
+        names = [e.aliases[0] for e in spec.entries]
+        self.assertEqual(names, ['tool', 'punt', 'IHTFP', 'Hahvahd', 'Bubble Effect', 'Smoot', 'frosh', 'hosed', 'Brass Rat'])
+        self.assertEqual(spec.prompt, 'Name a piece of MIT slang or jargon.')
+        self.assertEqual(spec.entries[4].aliases, ['Bubble Effect', 'Bubble'])
+        self.assertEqual(spec.entries[0].detail, 'v. To work hard.')               # the meaning shows in the answer list
+
+    def test_slang_is_counted_only_where_students_talk_about_lingo(self):
+        docs = [{'id': 1, 'text': 'MIT slang 101: being a tool, hosed by psets, IHTFP.', 'source': 'admissions'},
+                {'id': 2, 'text': 'A glossary of jargon: tool, punt.', 'source': 'admissions'},
+                {'id': 3, 'text': 'I used a tool to fix my bike and got hosed with water.', 'source': 'admissions'}]
+        c = corpus_module.Corpus(docs=docs)
+        self.assertEqual(c.familiarity(['tool'], ['tool'], families.LINGO_CONTEXT, only_context=True), 2)   # not post 3
+        self.assertEqual(c.familiarity(['hosed'], ['hosed'], families.LINGO_CONTEXT, only_context=True), 1)
+        self.assertEqual(c.familiarity(['tool']), 3)                                # the plain count would include it
+        guide = corpus_module.Corpus(docs=docs + [{'id': 'g', 'text': 'Glossary: tool, punt, hosed', 'source': 'h2gamit'}])
+        self.assertEqual(guide.familiarity(['tool'], ['tool'], families.LINGO_CONTEXT, only_context=True), 2)   # the glossary itself does not count
+
+    def test_acronyms_that_spell_words_are_not_counted(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'glossary-fit.json'
+            path.write_text(json.dumps({'DUE': True, 'IHTFP': True, **{t: True for t, _ in self.ROWS}}))
+            rows = self.ROWS + [('DUE', 'Dean for Undergraduate Education.')]
+            src = self.Src([])
+            src.glossary = lambda: ('https://web.mit.edu/glossary.html', rows)
+            with patch.object(families, 'GLOSSARY_FIT', path):
+                spec, = families.slang_specs(src)
+        entries = {e.aliases[0]: e for e in spec.entries}
+        self.assertEqual(entries['DUE'].context_aliases, ())
+        self.assertEqual(entries['IHTFP'].context_aliases, ('IHTFP',))
+
+
+class GroqLimitTests(unittest.TestCase):
+    def test_the_daily_cap_raises_instead_of_sleeping_for_hours(self):
+        import io
+        import urllib.error
+        import propose_questions as pq
+        capped = urllib.error.HTTPError(pq.API, 429, 'Too Many Requests', {'Retry-After': '36000'}, io.BytesIO(b'rate limit'))
+        with patch('urllib.request.urlopen', side_effect=capped), patch('time.sleep', side_effect=AssertionError('slept')):
+            with self.assertRaisesRegex(OSError, 'daily limit'):
+                pq.ask([{'role': 'user', 'content': 'hi'}], 'key')
+
+
+class CorpusIndexTests(unittest.TestCase):
+    def test_a_corpus_built_from_given_documents_is_never_saved(self):
+        with tempfile.TemporaryDirectory() as d:
+            index = Path(d) / 'index.pickle.gz'
+            with patch.object(corpus_module, 'INDEX', index):
+                corpus_module.Corpus(docs=[{'id': 1, 'text': 'fake test post'}])
+            self.assertFalse(index.exists())
+
+
+class SlangPoolTests(unittest.TestCase):
+    def test_the_llm_sees_slang_with_its_meaning(self):
+        import propose_questions as pq
+        entries = [families.Entry(key=f'slang:{n}', aliases=[t], url='https://web.mit.edu/g', detail=d)
+                   for n, (t, d) in enumerate(SlangTests.ROWS[:8])]
+        spec = families.Spec(id='h2gamit:slang', family='lore', category='MIT SLANG', prompt='Name a piece of MIT slang or jargon.',
+                             source_title='H2GAMIT', source_url='https://web.mit.edu/g', entries=entries, method='signal',
+                             scoring='', coverage='')
+        pool = pq.pools({'lore': [spec]})['slang']
+        self.assertEqual(len(pool[3]), 8)
+        self.assertIn('0. tool — v. To work hard.', pq.listing(pool[3], 'slang' in pq.WITH_MEANING))
+        self.assertNotIn('—', pq.listing(pool[3]))                          # other pools: names only
+
+
+class QuestionStyleTests(unittest.TestCase):
+    """Questions players can answer from MIT life, not from knowing a year or a spelling trick."""
+
+    def test_hacks_come_by_decade_and_people_are_not_split_by_birth_year(self):
+        specs = families.all_specs(FakeSources(), dt.date(2026, 12, 15), log=lambda m: None)
+        prompts = [s.prompt for ss in specs.values() for s in ss]
+        self.assertFalse([p for p in prompts if re.search(r'hack from (19|20)\d\d\b', p)])
+        self.assertFalse([p for p in prompts if 'born ' in p])
+
+    def test_class_titles_give_keyword_questions(self):
+        E = lambda code, title: families.Entry(key=code, aliases=[f'{code} {title}', code, title], url='')
+        classes = ([E(f'20.{n}', f'Tissue Engineering Biology {n}') for n in range(8)]
+                   + [E(f'20.{n}', f'Tissues of Biological Systems {n}') for n in range(10, 18)]
+                   + [E(f'20.{n}', f'Something Else {n}') for n in range(20, 40)])
+        specs = families.title_word_specs('20', 'Biological Engineering', 'https://catalog.mit.edu/subjects/20/', classes)
+        self.assertEqual({s.prompt for s in specs}, {'Name a Course 20 (Biological Engineering) class with “Biology” in its title.',
+                                                     'Name a Course 20 (Biological Engineering) class with “Tissue” in its title.'})
+        # "Biological" and "Tissues" share a stem with "Biology" and "Tissue": no near-twin questions.
+        self.assertTrue(all(s.group == 'course-title' for s in specs))   # spread separately from other class questions
+
+    def test_generic_name_words_are_rejected_but_class_keywords_are_fine(self):
+        import propose_questions as pq
+        E = lambda n: families.Entry(key=n, aliases=[n], url='')
+        pool = [E(str(i)) for i in range(40)]
+        self.assertIn('too simple', pq.check('Name an MIT club with “Club” in its name', [E(f'{c} Club') for c in 'ABCDEFGH'], pool, []))
+        self.assertIn('too simple', pq.check('Name an MIT society', [E(f'{c} Society') for c in 'ABCDEFG'], pool, []))
+        self.assertIsNone(pq.check('Name a Course 20 class with “Engineering” in the title', [E(f'20.{i} E') for i in range(8)], pool, [], 'classes:20'))
+        self.assertIsNotNone(pq.check('Name a building with “Hall” in its title', [E(f'{i} Hall') for i in range(8)], pool, [], 'places'))
+
+
+class GeographyTests(unittest.TestCase):
+    """Public art, graduate residences, Charles bridges and MISTI: parsed from their sources."""
+
+    def src(self, pages):
+        source = sources.Sources.__new__(sources.Sources)
+        source.fetch = lambda url, ttl, **kw: pages[url]
+        return source
+
+    def test_public_art_skips_news_cards_and_buildings(self):
+        card = ('<a href="/art-artists/{slug}" class="card__link card--collection-item__link"><h2><span class="card__title__inner">{artist}</span></h2>'
+                '<div class="card__subtitle card--collection-item__subtitle">{title}</div></a>')
+        cards = ''.join(card.format(slug=f'w{n}', artist=f'Artist {n}', title=f'Work Number {n}, 19{60 + n}') for n in range(8))
+        cards += card.format(slug='news', artist='Sarah Oppenheimer', title='Sarah Oppenheimer Selected for Art Commission at MIT, 2026')
+        cards += card.format(slug='kresge', artist='Eero Saarinen', title='Kresge Auditorium, 1955')
+        pages = {'https://listart.mit.edu/art-artists/public-art?page=0': cards, 'https://listart.mit.edu/art-artists/public-art?page=1': cards}
+        for n in range(8):
+            pages[f'https://listart.mit.edu/art-artists/w{n}'] = '<div class="field--name-field-collection">Sculpture</div>'
+        pages['https://listart.mit.edu/art-artists/kresge'] = '<div class="field--name-field-collection">Architecture</div>'
+        src = self.src(pages)
+        works = src.public_art()
+        self.assertEqual(len(works), 9)                                        # the news card is not a work
+        spec = families.public_art_spec(src)
+        self.assertEqual(len(spec.entries), 8)                                 # Kresge is a building
+        self.assertEqual(spec.entries[0].detail, 'Artist 0, 1960')
+
+    def test_misti_reads_its_menu_and_splits_joint_programs(self):
+        menu = ('<div class="view-programs-menu"><ul><li><a href="/africa">Africa</a></li><li><a href="/arg">Argentina &amp; Uruguay</a></li>'
+                '<li><a href="/meet">Jerusalem (MEET)</a></li>' + ''.join(f'<li><a href="/c{n}">Country {n}</a></li>' for n in range(5))
+                + '</ul></div><div id="nav-menu-003"><a href="/about">About</a></div>')
+        spec = families.misti_spec(self.src({sources.Sources.MISTI: menu}))
+        names = [e.aliases[0] for e in spec.entries]
+        self.assertEqual(names[:4], ['Africa', 'Argentina', 'Uruguay', 'Jerusalem'])
+        self.assertNotIn('About', names)
+        jerusalem = spec.entries[3]
+        self.assertEqual((jerusalem.aliases, jerusalem.context_aliases), (['Jerusalem', 'MEET'], ('Jerusalem',)))   # "meet" is a word
+
+    def test_graduate_residences_are_the_pages_with_details_links(self):
+        base = 'https://graduatehousing.mit.edu/'
+        page = ''.join(f'<a href="{base}r{n}/">Residence {n}</a><a href="{base}r{n}/">Details ➝</a>' for n in range(8))
+        page += f'<a href="{base}moving-in/">Moving In</a>'
+        spec = families.grad_residence_spec(self.src({base: page}))
+        self.assertEqual([e.aliases[0] for e in spec.entries], [f'Residence {n}' for n in range(8)])
+
+    def test_charles_bridges_stop_at_the_watertown_dam(self):
+        rows = ['|[[File:x.jpg|200px]]\n|[[Harvard Bridge]]\n|Mass Ave', '|[[Green Line (MBTA)|MBTA Green Line]] [[Lechmere Viaduct]]\n|x',
+                '|Haymarket North Extension tunnel\n|x', '|[[Longfellow Bridge]]\n|x'] + [f'|[[Bridge {n}]]\n|x' for n in range(5)]
+        rows += ['|[[Watertown Dam]]\n|x', '|[[Echo Bridge]]\n|x']
+        wikitext = '{|\n! Crossing\n|-\n' + '\n|-\n'.join(rows) + '\n|}'
+        source = self.src({})
+        source.wiki_api = lambda ttl=None, **params: ({'parse': {'wikitext': wikitext}} if params.get('action') == 'parse'
+                                                      else {'query': {'pages': [{'redirects': [{'title': 'Mass Ave Bridge'}, {'title': 'User:X/Bridge'}]}]}})
+        spec = families.charles_bridge_spec(source)
+        names = [e.aliases[0] for e in spec.entries]
+        self.assertEqual(names[:3], ['Harvard Bridge', 'MBTA Green Line Lechmere Viaduct', 'Longfellow Bridge'])   # no tunnel
+        self.assertNotIn('Echo Bridge', names)                                 # upstream of the basin
+        self.assertIn('Mass Ave Bridge', spec.entries[0].aliases)              # a Wikipedia redirect
+        self.assertFalse(any('User:' in a for e in spec.entries for a in e.aliases))
+        self.assertIn('Lechmere Viaduct', spec.entries[1].aliases)             # the bridge's own link, not the Green Line's
+
+
+class ReviewFixTests(unittest.TestCase):
+    def test_classes_with_the_same_title_are_one_answer(self):
+        E = lambda code, title, sig: families.Entry(key=f'subject:{code}', aliases=[f'{code} {title}', code, title], url='',
+                                                    signal=sig, count_aliases=(code,), detail='Undergraduate subject')
+        merged = families.merge_same_title([E('2.14', 'Feedback Control Systems', 5), E('2.70', 'Precision Design', 3),
+                                            E('2.140', 'Feedback Control Systems', 1)])
+        self.assertEqual(len(merged), 2)
+        first = merged[0]
+        self.assertEqual(first.aliases[0], '2.14 / 2.140 Feedback Control Systems')
+        for spelling in ('2.14', '2.140', 'Feedback Control Systems', '2.140 Feedback Control Systems'):
+            self.assertIn(spelling, first.aliases)
+        self.assertEqual((first.signal, first.count_aliases), (5, ('2.14', '2.140')))
+
+    def test_a_former_greek_group_that_is_active_again_is_not_an_answer(self):
+        sections = {'Active': '* [[Delta Upsilon]]\n', 'Inactive': '* [[Delta Upsilon]]\n* [[Old Gone Society]]\n'}
+        class Src:
+            def club_filters(self):
+                return {}, {'77': 'FSILG'}
+            def clubs(self, group_type=None):
+                return 'u', [('MIT Lambda Chi Alpha', 0, '')]
+        with patch.object(families, 'GREEK_QUESTIONS', [('greek:fraternities', ['Active'], 'Name a frat at MIT.'),
+                                                        ('greek:inactive', ['Inactive'], 'Name a former one.')]):
+            active = lambda name: families.active_greek(families.Entry(key='x', aliases=[name], url=''), sections, Src())
+            self.assertTrue(active('Delta Upsilon'))             # on Wikipedia's active list too
+            self.assertTrue(active('Lambda Chi Alpha'))          # on MIT Engage's FSILG list
+            self.assertFalse(active('Old Gone Society'))
+
+
+class QualityGateTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.cache = patch.object(quality, 'CACHE', Path(self.dir.name) / 'quality.json')
+        self.cache.start()
+        E = lambda n: families.Entry(key=f'k{n}', aliases=[f'Answer {n}'], url='', familiarity=n)
+        self.spec = lambda i, prompt: families.Spec(id=i, family='lore', category='', prompt=prompt, source_title='', source_url='',
+                                                    entries=[E(n) for n in range(40)], method='signal', scoring='', coverage='')
+
+    def tearDown(self):
+        self.cache.stop()
+        self.dir.cleanup()
+
+    def review(self, reviews):
+        import propose_questions as pq
+        with patch.object(pq, 'ask', return_value={'reviews': reviews}) as asked:
+            quality.review([self.spec('a', 'Name an MIT dorm.'), self.spec('b', 'Name a hack on Kresge Oval.'),
+                            self.spec('c', 'Name a former frat.')], log=lambda m: None, key='key')
+        return asked
+
+    def test_weights_and_the_bar(self):
+        self.assertEqual(quality.total({k: 10 for k in quality.WEIGHTS}), 100)
+        self.assertEqual(quality.total({'accessibility': 8, 'correctness': 8, 'entertainment': 8, 'specificity': 8, 'diversity': 8}), 80)
+        good = dict(accessibility=9, correctness=9, entertainment=9, specificity=9, diversity=9)
+        self.review([dict(good, n=1), dict(good, n=2, accessibility=2, entertainment=3, reason='too obscure'),
+                     dict(good, n=3, factual_error=True, correctness=1, reason='active groups listed as former')])
+        self.assertEqual([quality.verdict(self.spec(i, p)) for i, p in [('a', 'Name an MIT dorm.'), ('b', 'Name a hack on Kresge Oval.'),
+                                                                         ('c', 'Name a former frat.')]], [True, False, False])
+        self.assertIsNone(quality.verdict(self.spec('a', 'Name an MIT dorm or house.')))   # new wording: review again
+        # The model's facts are unreliable: a factual doubt alone (correctness 6) does not block; it goes to the editor.
+        self.review([])
+        data = json.loads(quality.CACHE.read_text())
+        data['a'].update(factual_error=True, scores=dict(good, correctness=6))
+        quality.CACHE.write_text(json.dumps(data))
+        self.assertTrue(quality.verdict(self.spec('a', 'Name an MIT dorm.')))
+        self.assertEqual(quality.play(good), 90)
+
+    def test_reviews_are_cached_and_editors_can_overrule(self):
+        good = dict(accessibility=9, correctness=9, entertainment=9, specificity=9, diversity=9)
+        self.review([dict(good, n=1), dict(good, n=2, accessibility=1), dict(good, n=3)])
+        asked = self.review([])
+        asked.assert_not_called()                                              # nothing left to review
+        quality.overrule('b', True)
+        self.assertTrue(quality.verdict(self.spec('b', 'Name a hack on Kresge Oval.')))
+        quality.overrule('a', False)
+        self.assertFalse(quality.verdict(self.spec('a', 'Name an MIT dorm.')))
+
+    def test_without_an_llm_nothing_is_blocked(self):
+        self.assertTrue(quality.passes(self.spec('z', 'Name anything.'), log=lambda m: None))

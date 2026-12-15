@@ -25,9 +25,11 @@ from zoneinfo import ZoneInfo
 import families
 import generate_daily as gen
 import mailer
+import quality
 
 SUPPLY_DAYS = 11
-TOP_UP_ROUNDS = 3        # LLM rounds per day when the supply is short
+QUALITY_REQUESTS_PER_DAY = 10   # about 50 questions a day get their editorial review ahead of time
+TOP_UP_ROUNDS = 2        # LLM rounds per day when the supply is short (about 32 requests each; Groq's free tier allows 100 a day)
 POOLS_PER_ROUND = 8
 ALERT_HOURS = 6
 PREPARE_HOUR = 18        # tomorrow's pack is built (and emailed) from 6 pm Eastern
@@ -93,7 +95,10 @@ def preview_text(pack, supply=None):
     if pack.get('kind') == 'starter':
         lines += ['WARNING: this is the STARTER bank, not web-sourced questions. ' + pack.get('reason', ''), '']
     for n, q in enumerate(pack['questions'], 1):
-        lines.append(f"{n}. {q['prompt']}")
+        lines.append(f"{n}. {q['prompt']}   [{q.get('id', '')}]")
+        doubt = quality.note(q.get('id', ''), q['prompt'])
+        if doubt:
+            lines.append(f'   CHECK: the quality review doubts some answers: {doubt}')
         lines.append(f"   {q.get('category', '')} · {q.get('depth', 'deep')} · {len(q['answers'])} answers"
                      + (f" · source: {q['source'].get('url', '')}" if isinstance(q.get('source'), dict) else ''))
         for floor, name in TIER_NAMES:
@@ -106,11 +111,13 @@ def preview_text(pack, supply=None):
         lines += [f"Question supply: {supply['days']} of {SUPPLY_DAYS} days ready (checked {supply['checked']}).", '']
     lines += ['If something is wrong, replace this day before midnight (nobody has played it yet):',
               f"  python3 generate_daily.py --date {pack['date']} --replace",
-              'The old questions still count as asked, so they never come back.']
+              'Or block one question for good first: python3 quality.py --block QUESTION_ID',
+              'Nobody has seen these questions, so replaced ones go back into the supply.']
     return '\n'.join(lines) + '\n'
 
 
-def keep_supply(today, log=print, src=None, propose=None, runway=None, all_specs=None, has_llm=None, state_path=None):
+def keep_supply(today, log=print, src=None, propose=None, runway=None, all_specs=None, has_llm=None, state_path=None,
+                review_quality=True):
     """Make sure the next SUPPLY_DAYS days can get full packs; ask the LLM for more if not.
     Returns (good days, notes)."""
     import propose_questions
@@ -122,7 +129,12 @@ def keep_supply(today, log=print, src=None, propose=None, runway=None, all_specs
     has_llm = propose_questions.api_key() is not None if has_llm is None else has_llm
     first = today + dt.timedelta(days=1)
     quiet = lambda message: None
-    good, notes = runway(first, SUPPLY_DAYS, src=src, specs=all_specs(src, first, log=quiet), log=quiet)
+    specs = all_specs(src, first, log=quiet)
+    if has_llm and review_quality:
+        # Score part of the unreviewed backlog each day, so planning knows which questions pass the editorial bar.
+        fresh = [s for ss in gen.fresh_specs(specs, gen.load_history(first)).values() for s in ss]
+        quality.review(fresh, log=log, max_requests=QUALITY_REQUESTS_PER_DAY)
+    good, notes = runway(first, SUPPLY_DAYS, src=src, specs=specs, log=quiet)
     tried = []
     while good < SUPPLY_DAYS and has_llm and len(tried) < TOP_UP_ROUNDS:
         log(f'Only {good} of {SUPPLY_DAYS} days of questions ready; asking the LLM for more')

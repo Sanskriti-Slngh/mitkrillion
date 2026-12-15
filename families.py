@@ -40,10 +40,13 @@ class Entry:
     wiki_candidates: tuple = ()  # titles to try when the article is not known
     signal: float | None = None  # source familiarity: higher means more commonly known
     detail: str = ''
-    familiarity: int | None = None  # MIT student blog posts that mention it (None: corpus unavailable)
+    familiarity: int | None = None  # how often MIT students write about it, in blog-post units (None: no corpus)
+    written: str = ''             # e.g. "Mentioned in 12 MIT student blog posts and 3 Tech articles"
     count_aliases: tuple = ()     # aliases to count in the corpus, if not all of them (e.g. full names only)
     context_aliases: tuple = ()   # aliases that count only in posts mentioning a context phrase (a bare surname)
     context: tuple = ()           # e.g. every class number in the professor's course
+    context_only: bool = False    # count only in documents mentioning a context phrase (slang: posts about MIT lingo)
+    context_note: str = ''        # what those documents are about, for the answer detail ("about MIT lingo")
 
 
 @dataclasses.dataclass
@@ -130,6 +133,9 @@ def _person_entry(qid, info):
                  signal=info.get('sitelinks', 0), count_aliases=tuple(a for a in aliases if ' ' in a.strip()) or tuple(aliases[:1]))
 
 
+SPLIT_BY_BIRTH_YEAR = False   # "(born 1940 or later)" asks players to know birth years: off
+
+
 def _people_pool(spec_id, people, prompt, source_url, family='people', category='MIT PEOPLE'):
     """One or two specs from a pool; large pools split into disjoint birth-year eras."""
     ranked = sorted(people.items(), key=lambda kv: (-kv[1].get('sitelinks', 0), kv[0]))
@@ -145,7 +151,7 @@ def _people_pool(spec_id, people, prompt, source_url, family='people', category=
                               coverage=f'Answers are the {min(len(rows), MAX_ANSWERS)} best-known matches on Wikidata; '
                                        'other real matches may be missing.'))
     born = [r for r in ranked if r[1].get('birth')]
-    if len(ranked) >= 16 and len(born) >= 14:
+    if SPLIT_BY_BIRTH_YEAR and len(ranked) >= 16 and len(born) >= 14:
         # Split into disjoint birth-year eras (2-4, by size) at decade boundaries; each era is its own question.
         years = sorted(info['birth'] for _, info in born)
         parts = max(2, min(4, len(born) // 25))
@@ -285,16 +291,17 @@ def hack_specs(src, day):
                     entries=[entry(h) for h in rows], method='signal', scoring=HACK_SCORING,
                     coverage='Answers follow the Hack Gallery’s own list; some hacks are listed under the year they were documented.')
     specs = []
-    by_year = collections.defaultdict(list)
+    # By decade, not by year: "the 2000s" is something players can place; "1999" is not.
+    by_decade = collections.defaultdict(list)
     for h in hacks:
-        by_year[h['year']].append(h)
+        by_decade[h['year'] // 10 * 10].append(h)
     group = []
-    for year in sorted(by_year):  # merge thin years into ranges
-        group.append(year)
-        rows = [h for y in group for h in by_year[y]]
+    for decade in sorted(by_decade):  # merge thin decades into one range
+        group.append(decade)
+        rows = [h for d in group for h in by_decade[d]]
         if len(rows) >= 8:
-            label = str(group[0]) if len(group) == 1 else f'{group[0]}–{group[-1]}'
-            specs.append(spec(f'hacks:years:{label}', f'Name an MIT hack from {label}.', rows))
+            label = f'the {group[0]}s' if len(group) == 1 else f'the {group[0]}s–{group[-1]}s'
+            specs.append(spec(f'hacks:decades:{group[0]}-{group[-1]}', f'Name an MIT hack from {label}.', rows))
             group = []
     try:
         locations = src.hack_locations()
@@ -357,6 +364,9 @@ def _club_entry(gid, name, url):
     return Entry(key='club:' + gid, aliases=club_aliases(name), url=url, wiki_candidates=tuple(dict.fromkeys(candidates)))
 
 
+UMBRELLA = re.compile(r'(?i)\bcouncil\b|panhellenic')   # governing bodies are listed as FSILGs but are not houses
+
+
 def club_specs(src, day):
     categories, types = src.club_filters()
     specs = []
@@ -378,7 +388,8 @@ def club_specs(src, day):
         if len(groups) >= 7:
             specs.append(Spec(id=f'clubs:type:{key}', family='clubs', category='CLUBS & STUDENT LIFE', prompt=prompt,
                               source_title=f'MIT Engage: {tname}', source_url=url,
-                              entries=[_club_entry(g, n, url) for g, n, _ in groups], method='pageviews',
+                              entries=[_club_entry(g, n, url) for g, n, _ in groups
+                                       if not (key == 'fsilg' and UMBRELLA.search(g))], method='pageviews',
                               scoring=CLUB_SCORING, coverage='Answers follow MIT Engage’s current directory, which changes as groups register.',
                               depth=depth, group='greek' if key == 'fsilg' else 'clubs'))
     return specs
@@ -435,6 +446,41 @@ def parse_greek_line(line):
     return name, wiki, list(dict.fromkeys(a for a in aliases if len(normalize(a)) >= 2))
 
 
+def active_greek_names(sections, src):
+    """Names of Greek groups active at MIT today: Wikipedia's active lists plus MIT Engage's FSILG directory."""
+    names = set()
+    for spec_id, headings, _ in GREEK_QUESTIONS:
+        if spec_id in ('greek:fraternities', 'greek:sororities'):
+            for heading in headings:
+                for line in sections.get(heading, '').splitlines():
+                    parsed = parse_greek_line(line) if line.startswith('*') else None
+                    if parsed:
+                        names |= {normalize(a) for a in parsed[2]}
+    try:
+        _, types = src.club_filters()
+        fsilg = next((tid for tid, name in types.items() if name.upper() == 'FSILG'), None)
+        if fsilg:
+            names |= {normalize(g[0]) for g in src.clubs(group_type=fsilg)[1]}
+    except (OSError, ValueError, KeyError, AttributeError):
+        pass
+    return names
+
+
+_ACTIVE_GREEK = {}
+
+
+def active_greek(entry, sections, src):
+    """True if a group listed as former is active today under any of its names (Engage names may add
+    "MIT" or a chapter name, so a full alias inside an active name counts)."""
+    key = id(sections)
+    if key not in _ACTIVE_GREEK:
+        _ACTIVE_GREEK.clear()
+        _ACTIVE_GREEK[key] = active_greek_names(sections, src)
+    active = _ACTIVE_GREEK[key]
+    aliases = {normalize(a) for a in entry.aliases if len(normalize(a)) >= 4}
+    return any(a in active or any(f' {a} ' in f' {n} ' for n in active) for a in aliases)
+
+
 def greek_specs(src, day):
     sections = src.greek_sections()
     specs = []
@@ -447,6 +493,8 @@ def greek_specs(src, day):
                     name, wiki, aliases = parsed
                     entries.append(Entry(key='greek:' + normalize(name), aliases=aliases,
                                          url=wiki_url(wiki) if wiki else GREEK_SOURCE, wiki=wiki))
+        if spec_id == 'greek:inactive':
+            entries = [e for e in entries if not active_greek(e, sections, src)]
         if len(entries) >= 7:
             everyday = spec_id in ('greek:fraternities', 'greek:sororities')
             specs.append(Spec(id=spec_id, family='clubs', category='GREEK LIFE', prompt=prompt,
@@ -624,6 +672,142 @@ def gir_specs(src):
                          entries, coverage='Every subject or requirement the catalog lists as part of the GIRs.')]
 
 
+GLOSSARY_FIT = Path(__file__).resolve().parent / 'data' / 'proposals' / 'glossary-fit.json'
+LINGO_CONTEXT = ('slang', 'jargon', 'lingo', 'mitspeak', 'mit speak', 'vocabulary', 'glossary')
+NEVER_ANSWERS = re.compile(r'fuck|shit|bate\b|boner|wank|\banal\b|cunt|bitch|toilet', re.I)  # a backstop to the fit check
+
+
+def glossary_aliases(term):
+    """Spellings to accept for a glossary term: quotes and trailing dashes dropped, "Engineer(s)" ->
+    Engineer, Engineers; "Bubble [Effect]" -> Bubble Effect, Bubble. Blanks ("Quantum ___") give none."""
+    term = re.sub(r'[“”"‘’]', '', term).strip().rstrip('-').strip()
+    if '__' in term or len(normalize(term)) < 2:
+        return []
+    out = [re.sub(r'\s*\[([^\]]*)\]', r' \1', term).strip(), re.sub(r'\s*\[[^\]]*\]', '', term).strip()]
+    if '(s)' in term:
+        out = [term.replace('(s)', ''), term.replace('(s)', 's')]
+    return list(dict.fromkeys(' '.join(a.split()) for a in out if a))
+
+
+def countable_in_context(aliases):
+    """Aliases to count in context. An acronym that spells an ordinary word (DUE, CAP, MEET) can't be told
+    apart in lowercased text, so it is not counted."""
+    return tuple(a for a in aliases if not (a.isupper() and normalize(a) in corpus_module.common_words()))
+
+
+def slang_specs(src, day=None):
+    """Name a piece of MIT slang: terms from the student-written H2GAMIT glossary. The glossary also
+    lists generic and crude words, so a term counts only after the one-time LLM fit check
+    (python3 propose_questions.py --glossary) kept it; without that check there is no question.
+    Rarity: how often each term turns up in student posts and Tech articles about MIT lingo."""
+    if not GLOSSARY_FIT.exists():
+        return []
+    fit = json.loads(GLOSSARY_FIT.read_text(encoding='utf-8'))
+    url, rows = src.glossary()
+    entries, seen = [], set()
+    for term, definition in rows:
+        aliases = glossary_aliases(term)
+        key = normalize(aliases[0]) if aliases else ''
+        if not aliases or fit.get(term) is not True or key in seen or NEVER_ANSWERS.search(term + ' ' + definition[:60]):
+            continue
+        seen.add(key)
+        short = definition if len(definition) <= 140 else definition[:137].rsplit(' ', 1)[0] + '…'
+        countable = countable_in_context(aliases)
+        entries.append(Entry(key='slang:' + key, aliases=aliases, url=url, detail=short,
+                             context_aliases=countable, context=LINGO_CONTEXT, context_only=True, context_note='about MIT lingo'))
+    return [_campus_spec('h2gamit:slang', 'lore', 'MIT SLANG', 'Name a piece of MIT slang or jargon.',
+                         'How to Get Around MIT (H2GAMIT) glossary', url, entries,
+                         coverage='Terms from the student-written H2GAMIT glossary that MIT students would recognize as MIT slang, '
+                                  'nicknames or jargon. Points follow how often students use each term when they write about MIT lingo.')]
+
+
+def geography_specs(src, day=None):
+    """Campus and Boston geography, each from its own source: public art, graduate residences, the
+    bridges over the Charles past MIT, and where MISTI sends students. A failing source only drops
+    its own question."""
+    specs = []
+    for build in (public_art_spec, grad_residence_spec, charles_bridge_spec, misti_spec):
+        try:
+            spec = build(src)
+        except (OSError, ValueError, KeyError, IndexError, AttributeError):
+            continue
+        if spec and len(spec.entries) >= 7:
+            specs.append(spec)
+    return specs
+
+
+ART_CONTEXT = ('sculpture', 'sculptures', 'public art', 'artwork', 'artworks', 'mural', 'list visual arts', 'list center', 'installation')
+
+
+def public_art_spec(src):
+    works = src.public_art()
+    by_artist = collections.Counter(artist for _, artist, _, _ in works)
+    entries = []
+    for url, artist, title, year in works:
+        if src.public_art_collection(url).lower() == 'architecture':
+            continue   # buildings (Kresge, Baker House) are in the collection, but nobody calls a dorm a public artwork
+        aliases = [title] + re.findall(r'\[([^\]]+)\]', title)               # La Grande Voile [The Big Sail]
+        aliases.append(re.sub(r'\s*\[[^\]]*\]|\s*\([^)]*\)', '', title).strip())
+        aliases += [re.sub(r'(?i)^the\s+', '', a) for a in list(aliases)]     # "The Big Sail" -> "Big Sail"
+        if by_artist[artist] == 1:
+            aliases += [artist, f'the {artist.split()[-1]}']                     # "the Calder", when the artist has one work here
+        aliases = list(dict.fromkeys(a for a in aliases if len(normalize(a)) >= 3))
+        # Titles are often everyday words ("Here-There", "Magic Number"): count them only where students write about
+        # art. The artist's full name is distinctive, so it counts everywhere.
+        titles = tuple(a for a in aliases if a != artist and not a.startswith('the '))
+        entries.append(Entry(key='art:' + url.rsplit('/', 1)[-1], aliases=aliases, url=url, detail=f'{artist}, {year}',
+                             count_aliases=(artist,),
+                             context_aliases=titles, context=ART_CONTEXT))
+    return _campus_spec('campus:public-art', 'lore', 'CAMPUS', 'Name a sculpture or public artwork on MIT’s campus.',
+                        'MIT List Visual Arts Center: Public Art Collection', src.PUBLIC_ART, entries,
+                        coverage='Works in MIT’s public art collection, without its buildings; the artist’s name counts when they '
+                                 'have one work there.')
+
+
+def grad_residence_spec(src):
+    entries = [Entry(key='gradres:' + normalize(name), aliases=place_aliases(name), url=url)
+               for name, url in src.graduate_residences()]
+    return _campus_spec('campus:grad-residences', 'lore', 'CAMPUS', 'Name an MIT graduate residence.',
+                        'MIT Graduate Housing', src.GRAD_HOUSING, entries,
+                        coverage='Graduate residences listed by MIT Graduate Housing.')
+
+
+def charles_bridge_spec(src):
+    entries = []
+    for name, title in src.charles_crossings():
+        if re.search(r'(?i)tunnel|\bdam\b', name) and not re.search(r'(?i)bridge', name):
+            continue   # a road under the river, or a dam, is not a bridge
+        aliases = [re.sub(r'\s*\([^)]*\)', '', name).strip(), name]
+        aliases += [m for m in re.findall(r'\((?:formerly\s+)?([^)]+)\)', name) if 'bridge' in m.lower()]
+        if title:
+            aliases += [title] + [r for r in src.wiki_redirects(title) if re.search(r'(?i)bridge|viaduct', r)]
+        url = wiki_url(title) if title else 'https://en.wikipedia.org/wiki/List_of_crossings_of_the_Charles_River'
+        entries.append(Entry(key='bridge:' + normalize(aliases[0]), aliases=list(dict.fromkeys(a for a in aliases if a)), url=url,
+                             wiki=title))
+    return _campus_spec('campus:charles-bridges', 'lore', 'BOSTON', 'Name a bridge over the Charles between Boston and Cambridge.',
+                        'Wikipedia: List of crossings of the Charles River',
+                        'https://en.wikipedia.org/wiki/List_of_crossings_of_the_Charles_River', entries,
+                        coverage='Crossings of the Charles River Basin, from the harbor up to the Watertown Dam, as Wikipedia lists them.')
+
+
+MISTI_CONTEXT = ('misti',)
+
+
+def misti_spec(src):
+    entries = []
+    for name, url in src.misti_locations():
+        parts = [p.strip() for p in re.split(r'\s*&\s*|\s+and\s+', re.sub(r'\s*\([^)]*\)', '', name)) if p.strip()]
+        extra = re.findall(r'\(([^)]+)\)', name)                               # Jerusalem (MEET)
+        for part in parts:
+            aliases = list(dict.fromkeys([part] + extra))
+            entries.append(Entry(key='misti:' + normalize(part), aliases=aliases, url=url,
+                                 context_aliases=countable_in_context(aliases), context=MISTI_CONTEXT, context_only=True,
+                                 context_note='about MISTI'))
+    return _campus_spec('campus:misti', 'lore', 'MIT ABROAD', 'Name a country or region where MISTI sends MIT students.',
+                        'MIT International Science and Technology Initiatives (MISTI)', src.MISTI, entries,
+                        coverage='MISTI’s country and regional programs. Points follow how often students write about each one with MISTI.')
+
+
 def study_spot_specs(src):
     """Any MIT library, lounge, campus building or dorm counts as a study spot. Rarity: how often
     students write about the place, with a bonus for posts that mention studying there."""
@@ -725,9 +909,9 @@ def catalog_specs(src, day):
                 continue
             url = f'https://catalog.mit.edu/subjects/{course.lower()}/'
             rows.sort(key=lambda r: [int(x) if x.isdigit() else x for x in re.split(r'(\d+)', r[0])])
-            entries = [Entry(key=f'subject:{code}', aliases=[f'{code} {title}', code, title], url=url,
-                             detail='Catalog order: lower numbers are usually the more commonly taken subjects')
-                       for code, title in rows]  # a title shared by two subjects is dropped by _dedupe; numbers remain
+            entries = merge_same_title([Entry(key=f'subject:{code}', aliases=[f'{code} {title}', code, title], url=url,
+                                              detail='Catalog order: lower numbers are usually the more commonly taken subjects')
+                                        for code, title in rows])
             specs.append(Spec(id=f'catalog:{course}:{heading}', family='academics', category=f'COURSE {course}',
                               prompt=f'Name a Course {course} class in “{heading}”.',
                               source_title=f'MIT Course {course} catalog', source_url=url, entries=entries, method='order',
@@ -773,6 +957,60 @@ def instructor_aliases(initials, surname):
                                f'Professor {surname}', f'Prof. {surname}']))
 
 
+def merge_same_title(classes):
+    """Subjects that share a title (2.14 and 2.140 meet together; one is the graduate version) are one answer:
+    either number or the title names it. Entries' aliases are [number + title, number, title, old numbers...]."""
+    merged, order = {}, []
+    for e in classes:
+        title = normalize(e.aliases[2]) if len(e.aliases) > 2 else normalize(e.aliases[0])
+        if title not in merged:
+            merged[title] = e
+            order.append(title)
+            continue
+        first = merged[title]
+        display = f'{first.aliases[1]} / {e.aliases[1]} {e.aliases[2]}'
+        first.aliases = list(dict.fromkeys([display] + first.aliases + e.aliases))   # every number and spelling still counts
+        first.signal = max(first.signal or 0, e.signal or 0) if (first.signal is not None or e.signal is not None) else None
+        first.count_aliases = tuple(dict.fromkeys(tuple(first.count_aliases) + tuple(e.count_aliases)))
+        first.detail = (first.detail + ' · ' if first.detail else '') + f'Same class as {e.aliases[1]}'
+    return [merged[t] for t in order]
+
+
+TITLE_WORDS_SKIP = {'introduction', 'intro', 'seminar', 'seminars', 'special', 'subject', 'subjects', 'topics', 'topic', 'advanced',
+                    'research', 'project', 'projects', 'thesis', 'undergraduate', 'graduate', 'fundamentals', 'principles',
+                    'i', 'ii', 'iii', 'iv', 'the', 'of', 'and', 'in', 'for', 'to', 'a', 'an', 'with', 'on', 'at', 'from', 'mit',
+                    'course', 'independent', 'study', 'studies', 'practicum', 'internship', 'reading', 'readings', 'selected',
+                    'part', 'methods', 'applications', 'analysis', 'systems', 'science', 'engineering', 'theory', 'workshop'}
+
+
+def title_word_specs(course, name, url, classes, min_answers=8, max_share=0.4):
+    """"Name a Course 20 class with "Biology" in its title": one per distinctive word that at least
+    min_answers class titles share (but not most of the course, where it would say nothing)."""
+    by_word = collections.defaultdict(list)
+    for e in classes:
+        title = e.aliases[2] if len(e.aliases) > 2 else e.aliases[0]
+        for word in set(re.findall(r"[A-Za-z][A-Za-z'-]+", title)):
+            if word.lower() not in TITLE_WORDS_SKIP and len(word) >= 4:
+                by_word[word.capitalize()].append(e)
+    # One word per stem: "Environment" and "Environmental" would be the same question twice.
+    best = {}
+    for word, entries in by_word.items():
+        stem = word.lower()[:6]
+        if stem not in best or (-len(entries), len(word)) < (-len(by_word[best[stem]]), len(best[stem])):
+            best[stem] = word
+    specs = []
+    for word, entries in sorted((w, by_word[w]) for w in best.values()):
+        if min_answers <= len(entries) <= max_share * len(classes):
+            specs.append(Spec(id=f'course:{course}:title:{word.lower()}', family='academics', category=f'COURSE {course}',
+                              prompt=f'Name a Course {course} ({name}) class with “{word}” in its title.',
+                              source_title=f'MIT catalog: Course {course} subjects', source_url=url, entries=list(entries),
+                              method='signal', group='course-title',
+                              scoring='Classes that many other classes require (so most students take them) score least; '
+                                      'then undergraduate before graduate. Player answers refine this over time.',
+                              coverage=f'Every Course {course} subject in this year’s catalog whose title includes “{word}”.'))
+    return specs
+
+
 def course_specs(src, day):
     """Everyday catalog questions: 'Name a Course 6 professor' and 'Name a Course 6 class'.
 
@@ -803,6 +1041,7 @@ def course_specs(src, day):
                                  count_aliases=tuple([r['code']] + OLD_NUMBERS.get(r['code'], [])),
                                  detail=(f'A prerequisite for {used_by} other subject{"s" if used_by != 1 else ""}' if used_by
                                          else ('Undergraduate subject' if r['level'] == 'U' else 'Graduate subject'))))
+        classes = merge_same_title(classes)
         if len(classes) >= 7:
             specs.append(Spec(id=f'course:{course}:classes', family='academics', category=f'COURSE {course}',
                               prompt=f'Name a Course {course} ({name}) class. Number or title both count.',
@@ -811,6 +1050,7 @@ def course_specs(src, day):
                               scoring='Classes that many other classes require (so most students take them) score least; '
                                       'then undergraduate before graduate. Player answers refine this over time.',
                               coverage='Every subject in this year’s catalog for the course counts, old Course 6 numbers included.'))
+        specs += title_word_specs(course, name, url, classes)
         # Professors: everyone the catalog lists as teaching a Course N subject.
         course_context = tuple(c for r in rows for c in [r['code']] + OLD_NUMBERS.get(r['code'], []))
         people, display, taught = collections.defaultdict(float), {}, collections.defaultdict(list)
@@ -837,7 +1077,7 @@ def course_specs(src, day):
                                   if distinctive(surname) else {'count_aliases': (f'{initials} {surname}',)}), detail='Teaches ' + ', '.join(codes[:3]) + (' and more' if len(codes) > 3 else '')))
         if len(profs) >= 7:
             specs.append(Spec(id=f'course:{course}:professors', family='academics', category=f'COURSE {course}',
-                              prompt=f'Name a Course {course} ({name}) professor.', source_title=f'MIT catalog: Course {course} instructors',
+                              prompt=f'Name someone who teaches a Course {course} ({name}) class.', source_title=f'MIT catalog: Course {course} instructors',
                               source_url=url, entries=profs, method='signal', depth='everyday', group='course',
                               scoring='Instructors of the classes most students take (big, required undergraduate classes) score least; '
                                       'player answers refine this over time.',
@@ -846,7 +1086,7 @@ def course_specs(src, day):
     return specs
 
 
-GENERATORS = {'people': [people_specs], 'clubs': [club_specs, greek_specs], 'lore': [lore_specs, campus_specs],
+GENERATORS = {'people': [people_specs], 'clubs': [club_specs, greek_specs], 'lore': [lore_specs, campus_specs, slang_specs, geography_specs],
               'hacks': [hack_specs], 'news': [news_specs], 'academics': [catalog_specs, course_specs]}
 
 
@@ -943,7 +1183,12 @@ def classify_depth(specs_by_family, corpus):
     for specs in specs_by_family.values():
         for spec in specs:
             for e in spec.entries:
-                e.familiarity = corpus.familiarity(list(e.count_aliases or e.aliases), e.context_aliases, e.context)
+                aliases = list(e.count_aliases or e.aliases)
+                e.familiarity = corpus.familiarity(aliases, e.context_aliases, e.context, e.context_only)
+                e.written = corpus.describe(corpus.mentions(aliases, e.context_aliases, e.context, e.context_only))
+                if e.context_only and e.written and e.context_note:
+                    e.written += ' ' + e.context_note
+
             known = sum(1 for e in spec.entries if e.familiarity >= FAMILIAR_POSTS)
             spec.depth = 'everyday' if spec.family != 'news' and known >= EVERYDAY_MIN_FAMILIAR else 'deep'
 
@@ -1048,7 +1293,7 @@ def build_question(spec, src, day, stats=None, extra_aliases=None, min_plays=25)
         common = {e.key: 0.7 * f + 0.3 * g for e, f, g in zip(entries, fam, sig)}
         for e in entries:
             if e.familiarity:
-                note = f'Mentioned in {e.familiarity:,} MIT student blog post{"" if e.familiarity == 1 else "s"}'
+                note = e.written or f'Mentioned in {e.familiarity:,} MIT student blog post{"" if e.familiarity == 1 else "s"}'
                 e.detail = note + (' · ' + e.detail if e.detail else '')
         entries.sort(key=lambda e: (common[e.key], stable(spec.id + e.key)))
     else:

@@ -34,6 +34,7 @@ from zoneinfo import ZoneInfo
 
 import answer_stats
 import families
+import quality
 import mit_bank
 from sources import Sources
 
@@ -151,9 +152,16 @@ def similar(a, b):
     return bool(a and b) and len(a & b) / len(a | b) >= NEAR_DUPLICATE
 
 
+# Topics that may appear more than once a day. Club questions each cover a different Engage category
+# (arts, cultural, club sports...), so two a day still differ; the LLM's club questions share the same two.
+TOPIC_LIMITS = {'clubs': 2}
+SAME_TOPIC = {'llm:clubs': 'clubs', 'llm:greek': 'greek', 'llm:hacks': 'hacks'}   # LLM questions share their source's limit
+
+
 def topic(spec):
     """Questions in one topic are spread across days (e.g. one per-course question a day)."""
-    return spec.group or spec.family
+    group = spec.group or spec.family
+    return SAME_TOPIC.get(group, group)
 
 
 def pick(candidates, count, used_topics, try_add, per_topic=1):
@@ -162,7 +170,7 @@ def pick(candidates, count, used_topics, try_add, per_topic=1):
     for spec in list(candidates):
         if taken >= count:
             break
-        if used_topics[topic(spec)] >= per_topic:
+        if used_topics[topic(spec)] >= max(per_topic, TOPIC_LIMITS.get(topic(spec), 1)):
             continue
         if try_add(spec):
             used_topics[topic(spec)] += 1
@@ -186,6 +194,11 @@ def build_pack(day, src=None, history=None, stats=None, extra_aliases=None, log=
     rng.shuffle(everyday)
     for specs in deep.values():
         rng.shuffle(specs)
+    # Questions that passed the editorial review come first; ones not reviewed yet only fill in.
+    reviewed = lambda s: 0 if quality.verdict(s) else 1
+    everyday.sort(key=reviewed)
+    for specs in deep.values():
+        specs.sort(key=reviewed)
     chosen, chosen_specs = [], []
     used_topics = collections.Counter()
 
@@ -193,9 +206,14 @@ def build_pack(day, src=None, history=None, stats=None, extra_aliases=None, log=
         if any(families.overlap(spec, families.fingerprints(s)) > MAX_OVERLAP_SAME_DAY for s in chosen_specs):
             return False
         if dry_run:
+            if quality.verdict(spec) is False:     # planning uses verdicts already made; it asks nothing
+                return False
             chosen.append(planned_question(spec))
             chosen_specs.append(spec)
             return True
+        if not quality.passes(spec, log=log):      # the editorial gate: reviewed once, then cached
+            log(f'Skipping {spec.id}: below the quality bar')
+            return False
         try:
             question = families.build_question(spec, src, day, stats, extra_aliases)
             validate_question(question)
@@ -326,11 +344,15 @@ def main():
         old = PACKS / (day.isoformat() + '.json')
         if not old.exists():
             sys.exit(f'No published pack for {day}.')
-        RETIRED_PACKS.mkdir(parents=True, exist_ok=True)
+        # A day already played keeps its questions in the history (they count as asked); a future day nobody has
+        # played is only archived, so its questions stay available.
+        played = day <= dt.datetime.now(ZoneInfo('America/New_York')).date()
+        target_dir = RETIRED_PACKS if played else ROOT / 'data' / 'archive' / 'unplayed'
+        target_dir.mkdir(parents=True, exist_ok=True)
         n = 1
-        while (RETIRED_PACKS / f'{day}-retired-{n}.json').exists():
+        while (target_dir / f'{day}-retired-{n}.json').exists():
             n += 1
-        old.rename(RETIRED_PACKS / f'{day}-retired-{n}.json')   # its questions still count as asked
+        old.rename(target_dir / f'{day}-retired-{n}.json')
         args.publish = True
     draft = ROOT / 'data' / 'drafts-v2' / (day.isoformat() + '.json')
     pack = json.loads(draft.read_text(encoding='utf-8')) if args.publish_draft else build_pack(day, log=lambda m: print(m, file=sys.stderr))
