@@ -39,7 +39,7 @@ The game works like Krillion. Answer sets are merged from real sources, and rari
 | Red Line stops | Wikipedia's Red Line stations category |
 | People, hacks, lore, news | Wikidata, Wikipedia, IHTFP Hack Gallery, MIT News |
 
-Whether a question is everyday or deep is measured, not labelled. A question is everyday when at least seven of its answers each have a familiarity of at least 3 (about three mentions across the student blogs, The Tech and H2GAMIT; see below). Everyday questions are spread across topics: at most one per-course professor or class question, one club question and one Greek-life question a day.
+Whether a question is everyday or deep comes from its editorial review: everyday when the reviewer scores its accessibility ("could an ordinary MIT student name an answer within 25 seconds?") at 7 or more out of 10, deep otherwise (`quality.EVERYDAY_ACCESSIBILITY`). Only a question not yet reviewed falls back to the corpus measure: everyday when at least seven of its answers each have a familiarity of at least 3 (about three mentions across the student blogs, The Tech and H2GAMIT; see below); unreviewed questions are not published anyway. Everyday questions are spread across topics: at most one question per topic a day (two for clubs), and among passing questions the best-reviewed come first, with a penalty for a topic or course department used in the past 7 days.
 
 Questions never repeat. `generate_daily.py` skips any question whose id or prompt has been published before, any near-paraphrase of a published prompt ("Name a dorm at MIT" vs "Name an MIT dorm"), and any question where more than half of the answers already appeared in one earlier question. When unused everyday questions run short, deep questions fill the day. When fewer than seven never-asked questions remain, the generator stops with `OutOfQuestions` instead of reusing one. Check the runway often:
 
@@ -54,6 +54,23 @@ python3 generate_daily.py --inventory
 * classes can be asked by a word in their titles ("Name a Course 2 class with “Design” in its title"), built from the catalog: one question per distinctive word shared by at least 8 titles, and at most one such question a day;
 * at most two club questions a day (each covers its own Engage category), and one of every other topic.
 
+### Experience-first questions (`discover.py`)
+
+The other generators are data-first: take a sourced list and ask what its members share. That is reliable but yields questions like "Name an MIT residential-life group". `discover.py` works the way a person writes a good question: start from what students live and write about, then find and verify answers.
+
+1. **Ideas**: the owner's own list (`data/proposals/question-ideas.txt`), editors' suggestions, and new ideas an LLM draws from random excerpts of student writing.
+2. **Sharpen**: an LLM turns each idea into a crisp prompt, a rule for what counts (the same rule the live answer judge uses), and the phrases students would write about it ("free food", "Central Square"). Ideas whose answers can't be checked ("a recurring complaint"), need one narrow year, or repeat an existing question are dropped.
+3. **Answers**: an LLM lists candidates from obvious to obscure, reading excerpts of student writing found with those phrases.
+4. **Verify**: each candidate is judged by Liquid's d1.3 from evidence alone, never its memory: passages where students mention it within a few sentences of the question's phrases, or else its Wikipedia article (people, research, campus; not cafés or slang). A bare mention is not enough: students write about Cambridge Brewing Company, but it is in Kendall Square, not Central. Each kept answer's rarity comes from how often students write about it.
+5. Questions with 8 or more verified answers go to `data/proposals/discovered.json` and then through the same editorial review as every other question. Correct answers the list missed are caught by the answer judge when a player types them.
+
+```sh
+python3 discover.py --run --budget 2    # needs LIQUID_API_KEY, and OPENAI_API_KEY (else GROQ_API_KEY)
+python3 discover.py --show              # saved questions with each answer's mention count
+```
+
+When the 7-day supply runs short, the daily job tries 4 experience-first questions first, then the pool-based proposer below.
+
 ### New everyday questions from an LLM
 
 `propose_questions.py` uses an LLM the way Krillion does: it helps write prompts, and the facts still come from data.
@@ -63,7 +80,7 @@ python3 generate_daily.py --inventory
 3. Proposals are rejected automatically if they have fewer than 7 answers, cover nearly the whole pool, paraphrase an existing prompt, are about the data ("…whose Wikipedia title…") instead of MIT, or pick answers by a generic word in their names ("an MIT club with “Club” in its name", "Name an MIT society" when every answer is a "… Society"). A word in a class title is fine: "a Course 22 class that mentions “Energy”" says what the classes cover.
 4. Everything that passes is approved automatically and joins the rotation. Answers are looked up in today's sources (anything no longer there is dropped), and rarity is still measured from student posts and player answers.
 
-The server tops up the supply on its own (see "Daily emails and the 11-day supply" below). You can also run it by hand, hold proposals for review, or withdraw one:
+The server tops up the supply on its own (see "Daily emails, the 7-day supply and the weekly fetch" below). You can also run it by hand, hold proposals for review, or withdraw one:
 
 ```sh
 python3 propose_questions.py --pools 4        # a few Groq calls; uses GROQ_API_KEY from .env
@@ -76,9 +93,20 @@ The free Groq tier allows 8,000 tokens a minute, so each call shows the pool's 1
 
 ### Editorial and factual checks
 
-A question is published only when two separate checks pass, and never without them (if no LLM is available, unreviewed questions wait; the 11-day supply counts only questions that passed).
+A question is published only when two separate checks pass, and never without them (if no LLM is available, unreviewed questions wait; the 7-day supply counts only questions that passed).
 
-**Editorial (`quality.py`).** An LLM reviews each question once: accessibility (30), answer correctness (25), entertainment (20), MIT specificity (15) and answer diversity (10), each 0–10. What decides is the play score, the total without correctness: at least 60. A verdict holds only for the exact wording and answer list it reviewed; if either changes, the question is reviewed again.
+**Editorial (`quality.py`).** An LLM reviews each question once, each dimension 0–10:
+
+| Dimension | Weight | Floor |
+|---|---|---|
+| accessibility: can an ordinary student answer in 25 seconds? | 25 | |
+| entertainment: fun to answer and compare? | 25 | 6 |
+| MIT specificity: does going to MIT help? | 20 | |
+| answer diversity | 10 | |
+| clarity: can a student tell at once what counts? | 10 | 5 |
+| depth: a progression from obvious to insider answers? | 10 | 4 |
+
+A question needs a play score of at least 65 out of 100 and every floor. It is also rejected for administrative wording ("residential-life group") or an unnecessarily specific detail (one year, one obscure place). Correctness is scored separately and is mandatory (below). A verdict holds only for the exact wording, answer list, spellings and rubric version it reviewed; if any changes, the question is reviewed again.
 
 **Factual (`facts.py`).** The reviewer's memory is not evidence: it has called Richard Feynman, Kofi Annan and Buzz Aldrin non-alumni, and missed recent Nobel prizes. So when it doubts answers, it names them, and each one is checked against retrieved text (the answer's Wikipedia article or source page) by a model told to use only that text: supported, contradicted, or insufficient. Contradicted and insufficient answers are removed. With fewer than 7 left, the question is not published.
 
@@ -238,7 +266,8 @@ How the game uses it:
 
 * a line under the player's name on the leaderboard with course and year (for example `Course 6-3 · '27`);
 * a profile anyone can open by tapping that name: role, course, year, dorm and clubs, plus links only if the player ticked "show". The leaderboard sends only this public card, never the email or player ids. Profiles saved under the earlier consent text (course and year only) show just course and year until they are saved again;
-* club counts, an aggregate that never says who, available to improve answer lists (`profiles.club_counts`).
+* club counts, an aggregate that never says who (`profiles.club_counts`): a club counts once at least 3 players list it, and nothing counts until 20 players have listed clubs. The counts join the rarity of MIT Engage's club questions (a club many players are in scores less), and once 10 clubs qualify they make their own question, "Name an MIT club or student group." (`families.player_club_specs`; a club outside Engage's directory needs student writing to mention it too, so joke entries stay out; a new edition each time the number of clubs doubles);
+* questions about players, only from those who ticked "I'm happy to be an answer" (`families.player_people_specs`): "Name a member of …", "Name someone who lives in …", "Name someone in Course …", "Name someone in the MIT Class of …", once 8 such players share a club, dorm, course or class year. Their names never go to an LLM: these questions skip the editorial review (they pass as deep questions in the middle of the ranking), the judge's rules and the judge itself, and they take no player suggestions.
 
 Privacy: the email address is never stored. Profiles are keyed by a keyed hash of it, using `data/profiles/secret.key`, which is created on first use. Codes and session tokens are stored hashed too. `data/profiles/` is never served and is git-ignored.
 
@@ -258,14 +287,15 @@ Without them, the server prints each code in its terminal so you can test locall
 
 The server prepares tomorrow's pack in the background after 6 pm Eastern and saves it to `data/packs-v2/YYYY-MM-DD.json`; otherwise the first request of the day builds it (a cold build can take a few minutes because Wikipedia rate-limits). Packs are immutable. To replace a day nobody has played yet (for example after the preview email shows a problem), run `python3 generate_daily.py --date 2026-12-15 --replace`. A future day's pack (nobody has played it) moves to `data/archive/unplayed/` and its questions stay available; a day already played moves to `data/packs-retired/`, and its questions count as asked. If every source is unavailable, the server freezes a labeled, tier-validated starter pack for that day and emails an URGENT alert. The game needs the server: opening `index.html` on its own shows "can't reach the game server". For multiple server instances, use shared durable storage and a single generation job.
 
-### Daily emails and the 11-day supply
+### Daily emails, the 7-day supply and the weekly fetch
 
 Every 30 minutes the server's background job (`ops.py`) checks:
 
 1. **Today's pack** exists. If it fell back to the starter bank, you get an URGENT email.
-2. **The supply**, once a day: the next 11 days must each be able to get a full pack (five everyday questions and two deep ones) without repeating anything. `generate_daily.py --runway` runs the same check by hand; it simulates the picks without fetching anything. If fewer than 11 days are ready, the job asks the LLM for more (up to 2 rounds of 8 pools, about 64 of the free Groq tier's 100 daily requests; if Groq's daily cap is reached, the job stops waiting and says so in the alert). If the supply is still short, you get an URGENT email listing each day and what the LLM managed.
+2. **The supply**, once a day: the next 7 days (`SUPPLY_DAYS` in `ops.py`) must each be able to get a full pack (five everyday questions and two deep ones) without repeating anything. `generate_daily.py --runway` runs the same check by hand; it simulates the picks without fetching anything. If fewer than 7 days are ready, the job asks the LLM for more (up to 2 rounds of 8 pools, about 64 of the free Groq tier's 100 daily requests; if Groq's daily cap is reached, the job stops waiting and says so in the alert). If fewer than 4 days are still ready (`ALERT_DAYS` in `ops.py`), you get an URGENT email listing each day and what the LLM managed; between 4 and 7 days the job keeps topping up without emailing. More than 7 days in stock is fine; the job just stops asking.
 3. **Tomorrow's pack**, from 6 pm Eastern. If it can't be built, you get an URGENT email; it is retried every 30 minutes.
 4. **The preview**: once tomorrow's pack exists, `ADMIN_EMAIL` gets every question with its answers by tier, the supply count and the `--replace` command.
+5. **New student writing**, once a week (`CORPUS_EVERY_DAYS`): `corpus.py`'s fetch runs in a background thread for every source (new admissions blog posts, new Tech issues, the current How to Get Around MIT), the word index is rebuilt, and the answer judge switches to it. Discovery's ideas still come mostly from the whole archive; 6 of the 60 passages it reads per round are from the last 60 days, mixed in, in case something current makes a good question. If the fetch fails you get an URGENT email and it is tried again the next day.
 
 URGENT emails have the subject "URGENT FAILURE PLEASE FIX: …", say what happened, what players see meanwhile, and the error. Each problem is emailed at most once every 6 hours. What was done today is saved in `data/ops/state.json`, so restarting the server doesn't repeat the supply check or the LLM calls.
 

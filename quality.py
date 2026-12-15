@@ -5,17 +5,21 @@ A question can be correct and still be a poor game question ("Name a Course 2 cl
 in its title" depends on catalog wording; "Name an MIT hack on Kresge Oval" is too obscure for most
 players). Each question is scored once, and the verdict is cached in data/proposals/quality.json:
 
-| Dimension      | Weight | Question asked                                             |
-|----------------|--------|------------------------------------------------------------|
-| accessibility  | 30     | Could an ordinary MIT student answer within 25 seconds?    |
-| correctness    | 25     | Do the listed answers all truly satisfy the question?      |
-| entertainment  | 20     | Would students enjoy answering and comparing results?      |
-| specificity    | 15     | Does going to MIT give a real advantage?                   |
-| diversity      | 10     | Are there enough genuinely distinct answers?               |
+| Dimension      | Weight | Question asked                                                      |
+|----------------|--------|---------------------------------------------------------------------|
+| accessibility  | 25     | Could an ordinary MIT student answer within 25 seconds?             |
+| entertainment  | 25     | Would students enjoy answering and comparing results? (floor: 6)    |
+| specificity    | 20     | Does going to MIT give a real advantage?                            |
+| diversity      | 10     | Are there enough genuinely distinct answers?                        |
+| clarity        | 10     | Can a student tell at once what counts? (floor: 5)                  |
+| depth          | 10     | Is there a progression from obvious to insider answers? (floor: 4)  |
 
-A question publishes only with a total of at least MIN_SCORE and no factual error. The LLM only
-judges; it never writes questions or answers. Without an LLM (no key, or the day's limit reached),
-questions not yet reviewed are allowed, so the game never stalls. An editor can overrule any verdict.
+These make the play score; a question needs MIN_PLAY (65) and every floor. It is also rejected for
+administrative wording ("residential-life group") or an unnecessarily specific detail (one year).
+Correctness is a separate, mandatory check: answers the review doubts are checked against evidence
+(facts.py), and the question needs 7 that hold up. The LLM only judges; it never writes questions or
+answers. A question without a current review is not published (fails closed). An editor can overrule
+any verdict.
 
     python3 quality.py --show              # every review, lowest play score first
     python3 quality.py --allow SPEC_ID     # publish it anyway
@@ -33,9 +37,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 CACHE = ROOT / 'data' / 'proposals' / 'quality.json'
-WEIGHTS = {'accessibility': 30, 'correctness': 25, 'entertainment': 20, 'specificity': 15, 'diversity': 10}
-MIN_SCORE = 80        # the full weighted total, shown for reference
-MIN_PLAY = 60         # what decides: the total without correctness (see verdict)
+# The play score: how good a game question it is (correctness is a separate, mandatory check).
+WEIGHTS = {'accessibility': 25, 'entertainment': 25, 'specificity': 20, 'diversity': 10, 'clarity': 10, 'depth': 10}
+SCORED = tuple(WEIGHTS) + ('correctness',)
+MIN_PLAY = 65         # the play score a question needs (out of 100)
+MIN_ENTERTAINMENT = 6 # hard floors, whatever the total: not fun enough...
+MIN_CLARITY = 5       # ...an ordinary student cannot tell what counts...
+MIN_DEPTH = 4         # ...or no progression from obvious to obscure answers
 BROKEN = 2            # correctness at or below this, with a factual error: the answer list is broken
 SHOWN_ANSWERS = 30
 EVERYDAY_ACCESSIBILITY = 7   # review accessibility (0-10) at which a question counts as everyday
@@ -47,13 +55,18 @@ EDITOR = ('You are the editor of MIT Krillion, a daily trivia game for MIT stude
 RUBRIC = ('Score each question from 0 to 10 on:\n'
           '- accessibility: could an ordinary MIT student (any major, any year) name a valid answer within 25 seconds? '
           'Obscure history, exact catalog wording, or one narrow place or year score low.\n'
-          '- correctness: do ALL the listed answers truly satisfy the question as worded? Misleading wording scores low '
-          '(for example "professor" when the answers are everyone who teaches a class).\n'
           '- entertainment: would students enjoy answering and comparing results?\n'
           '- specificity: does attending MIT give a real advantage?\n'
           '- diversity: are there enough genuinely distinct answers (not near-duplicates)?\n'
+          '- clarity: can an ordinary student tell at once what counts as an answer and what does not?\n'
+          '- depth: is there a real progression from answers everyone gives to rare ones only insiders know, so a '
+          'good player can beat a typical one?\n'
+          '- correctness: do ALL the listed answers truly satisfy the question as worded? Misleading wording scores low '
+          '(for example "professor" when the answers are everyone who teaches a class).\n'
           'Set factual_error to true if any listed answer clearly does not satisfy the question (for example an active '
-          'group listed as a former one). Give a short reason.')
+          'group listed as a former one). Set admin_wording to true if the wording relies on administrative or database '
+          'terms students do not use ("residential-life group", "departmental program", "group type"). Set too_specific '
+          'to true if it needs an unnecessarily specific historical detail (one year, one obscure place). Give a short reason.')
 
 
 def _load():
@@ -71,18 +84,34 @@ def _save(data):
 
 
 def total(scores):
-    """Weighted total out of 100 from 0-10 scores."""
-    return round(sum(WEIGHTS[k] * max(0, min(10, float(scores.get(k, 0)))) / 10 for k in WEIGHTS))
+    """The play score out of 100 (kept under its old name for the stored reviews)."""
+    return play(scores)
 
 
 def play(scores):
     """Weighted total out of 100 without correctness: is it a good question to play?"""
-    weights = {k: v for k, v in WEIGHTS.items() if k != 'correctness'}
-    return round(sum(weights[k] * max(0, min(10, float(scores.get(k, 0)))) / 10 for k in weights) / sum(weights.values()) * 100)
+    return round(sum(w * max(0, min(10, float(scores.get(k, 0)))) / 10 for k, w in WEIGHTS.items()) / sum(WEIGHTS.values()) * 100)
+
+
+def hard_fail(row):
+    """A reason a question is rejected whatever its total, or ''."""
+    scores = row.get('scores', {})
+    num = lambda k: float(scores.get(k, 0))
+    if num('entertainment') < MIN_ENTERTAINMENT:
+        return 'not fun enough'
+    if num('clarity') < MIN_CLARITY:
+        return 'unclear what counts'
+    if num('depth') < MIN_DEPTH:
+        return 'no progression from obvious to obscure'
+    if row.get('admin_wording'):
+        return 'administrative wording'
+    if row.get('too_specific'):
+        return 'needs an unnecessarily specific detail'
+    return ''
 
 
 # Bump when the review or the evidence check changes in a way that should make old verdicts expire.
-CHECKER_VERSION = 2
+CHECKER_VERSION = 3   # 3: the December 2026 rubric (clarity, depth, hard floors)
 
 
 def answers_hash(spec):
@@ -109,11 +138,13 @@ def verdict(spec, data=None):
     row = (data if data is not None else _load()).get(spec.id)
     if row and 'override' in row:   # an editor's call stands, whatever the wording
         return bool(row['override'])
+    if private(spec):
+        return len(spec.entries) >= 7
     if not row or row.get('prompt') != spec.prompt or row.get('answers') != answers_hash(spec):
         return None
     scores = row.get('scores', {})
     broken = row.get('factual_error') and float(scores.get('correctness', 10)) <= BROKEN
-    if play(scores) < MIN_PLAY or broken:
+    if play(scores) < MIN_PLAY or broken or hard_fail(row):
         return False
     if row.get('factual_error'):
         if not row.get('resolved'):
@@ -123,6 +154,17 @@ def verdict(spec, data=None):
         if len(spec.entries) - len(_removed(spec.id, row)) < 7:
             return False
     return True
+
+
+# Questions about players who chose to be answers (families.player_people_specs): their names are never sent to an
+# LLM, so they are not reviewed. The wording is a fixed template and the answers are what each person said about
+# themselves, so they pass as they are, in the middle of the quality ranking, as deep questions.
+PRIVATE = ('players:people:',)
+PRIVATE_RANK = 65
+
+
+def private(spec_or_id):
+    return str(getattr(spec_or_id, 'id', spec_or_id)).startswith(PRIVATE)
 
 
 # Questions whose answers come from MIT's own catalog: that listing is the evidence, so the check never removes them.
@@ -175,6 +217,8 @@ def depth(spec, data=None):
     """'everyday' or 'deep' from the review's accessibility score, or None if not reviewed.
     Everyday: an ordinary student could name an answer in 25 seconds (accessibility >= EVERYDAY_ACCESSIBILITY)."""
     row = (data if data is not None else _load()).get(spec.id)
+    if private(spec):
+        return 'deep'
     if not _current(spec, row):
         return None
     everyday = float(row['scores'].get('accessibility', 0)) >= EVERYDAY_ACCESSIBILITY and spec.family != 'news'
@@ -183,13 +227,15 @@ def depth(spec, data=None):
 
 def rank(spec, data=None):
     """How good a game question the review found it (the play score, 0-100), or 0 if not reviewed."""
+    if private(spec):
+        return PRIVATE_RANK
     row = (data if data is not None else _load()).get(spec.id)
     return play(row['scores']) if _current(spec, row) else 0
 
 
 def reviewed(spec, data):
     row = data.get(spec.id) or {}
-    return 'override' in row or _current(spec, row)
+    return private(spec) or 'override' in row or _current(spec, row)
 
 
 def review(specs, log=print, batch=5, max_requests=None, key=None, provider='groq', budget=None):
@@ -215,8 +261,9 @@ def review(specs, log=print, batch=5, max_requests=None, key=None, provider='gro
         try:
             reply = pq.ask([{'role': 'system', 'content': EDITOR},
                             {'role': 'user', 'content': f'{RUBRIC}\n\nQuestions:\n{listing}\n\nJSON: {{"reviews": [{{"n": 1, '
-                                                        '"accessibility": 0-10, "correctness": 0-10, "entertainment": 0-10, '
-                                                        '"specificity": 0-10, "diversity": 0-10, "factual_error": false, '
+                                                        '"accessibility": 0-10, "entertainment": 0-10, "specificity": 0-10, '
+                                                        '"diversity": 0-10, "clarity": 0-10, "depth": 0-10, "correctness": 0-10, '
+                                                        '"factual_error": false, "admin_wording": false, "too_specific": false, '
                                                         '"disputed": [numbers in brackets of the answers you doubt], '
                                                         '"reason": "short"}}]}}'}], key, provider=provider)
         except OSError as exc:
@@ -238,9 +285,10 @@ def review(specs, log=print, batch=5, max_requests=None, key=None, provider='gro
                         disputed.append(entries[i - 1].key)
                     else:
                         unmatched.append(str(d)[:80])
-                scores = {k: row.get(k, 0) for k in WEIGHTS}
+                scores = {k: row.get(k, 0) for k in SCORED}
                 data[spec.id] = {'prompt': spec.prompt, 'answers': answers_hash(spec), 'scores': scores, 'total': total(scores),
                                  'factual_error': row.get('factual_error') is True, 'reason': str(row.get('reason', ''))[:200],
+                                 'admin_wording': row.get('admin_wording') is True, 'too_specific': row.get('too_specific') is True,
                                  'disputed': disputed, 'unmatched': unmatched,
                                  'reviewed': dt.date.today().isoformat()}
                 done += 1
@@ -354,7 +402,7 @@ def main():
             scores = row.get('scores', {})
             broken = row.get('factual_error') and float(scores.get('correctness', 10)) <= BROKEN
             mark = 'ALLOW' if row.get('override') is True else 'BLOCK' if row.get('override') is False else \
-                ('pass' if scores and play(scores) >= MIN_PLAY and not broken else 'FAIL')
+                ('pass' if scores and play(scores) >= MIN_PLAY and not broken and not hard_fail(row) else 'FAIL')
             flag = ' [facts?]' if row.get('factual_error') else ''
             print(f"{play(scores) if scores else '-':>4} {mark:<5} {row.get('prompt') or spec_id}{flag}  ({row.get('reason', '')})")
     elif args.restore:

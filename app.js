@@ -444,7 +444,7 @@
         <details class="profile-socials"><summary>SOCIAL LINKS (OPTIONAL)</summary>
           ${['linkedin', 'instagram', 'github', 'website'].map(k => `<label>${k.toUpperCase()}<input id="pf_${k}" maxlength="200" value="${escapeHtml((p.socials || {})[k] || '')}"></label>`).join('')}
           <label class="check"><input type="checkbox" id="pfShowSocials" ${p.showSocials ? 'checked' : ''}> Show my links on my profile</label></details>
-        <label class="check"><input type="checkbox" id="pfAnswer" ${p.canBeAnswer ? 'checked' : ''}> I’m happy to be an answer in a future question (for example “Name a member of the Logarhythms”)</label>
+        <label class="check"><input type="checkbox" id="pfAnswer" ${p.canBeAnswer ? 'checked' : ''}> I’m happy to be an answer in a future question about my clubs, dorm, course or class year (for example “Name a member of the Logarhythms”)</label>
         <label class="check consent"><input type="checkbox" id="pfConsent" required> I agree that MIT Krillion keeps what I enter here and shows my name, course, year, dorm and clubs to anyone who taps my name on the leaderboard (my links only if I tick “show” above), and uses club counts to improve answer lists. I can edit or delete it any time.</label>
         <button class="primary-button" type="submit">SAVE</button></form>${message}`;
       const chips = () => {

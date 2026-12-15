@@ -22,7 +22,10 @@ _TEST_DIR = tempfile.TemporaryDirectory()
 patch.object(propose_questions, 'api_key', return_value=None).start()
 import judge
 patch.object(judge, 'api_key', return_value=None).start()      # nor the answer judge (Liquid d1.3)
+patch.object(judge, 'RULES', Path(_TEST_DIR.name) / 'rules.json').start()             # nor real judge rules
+patch.object(families, 'DISCOVERED', Path(_TEST_DIR.name) / 'discovered.json').start()  # nor real discovered questions
 patch.object(quality, 'CACHE', Path(_TEST_DIR.name) / 'quality.json').start()
+patch.object(profiles, 'PROFILES', Path(_TEST_DIR.name) / 'profiles').start()           # nor real player profiles
 
 class _Reviewed:
     """Pack building in tests: every question has passed editorial review (the gate itself is tested in QualityGateTests)."""
@@ -35,6 +38,8 @@ class _Reviewed:
 
 patch.object(gen, 'quality', _Reviewed).start()
 import ops
+REAL_REFRESH = ops.refresh_corpus
+patch.object(ops, 'refresh_corpus', lambda **k: None).start()     # nor fetch student writing from the web
 import ratelimit
 import server
 import sources
@@ -747,6 +752,47 @@ class JudgeTests(unittest.TestCase):
         self.assertIn('= listed answer “McCormick Hall dining” (a typo)', text)
 
 
+class DiscoverTests(unittest.TestCase):
+    """Experience-first questions: ideas -> sharpened prompt -> brainstormed answers -> each verified."""
+
+    def test_an_answer_needs_the_judge_and_real_evidence(self):
+        import discover
+        self.assertTrue(discover.accepted({'valid': 0.9, 'mentions': {'admissions': 3}, 'together': 2, 'wiki': None}))
+        self.assertTrue(discover.accepted({'valid': 0.9, 'mentions': {}, 'together': 0, 'wiki': 'Toscanini\'s'}))
+        self.assertFalse(discover.accepted({'valid': 0.9, 'mentions': {}, 'wiki': None}))      # the model's memory alone
+        self.assertFalse(discover.accepted({'valid': 0.9, 'mentions': {'thetech': 40}, 'together': 0, 'wiki': None}))  # exists, fit unshown
+        self.assertFalse(discover.accepted({'valid': 0.5, 'mentions': {'thetech': 9}, 'wiki': None}))
+        self.assertFalse(discover.accepted({'valid': None, 'error': 'timeout'}))
+
+    def test_verified_questions_become_candidates_with_trusted_links(self):
+        import discover
+        question = {'prompt': 'Name a place to get coffee near MIT.', 'what_counts': 'Cafés on or near campus.',
+                    'phrases': ['coffee'], 'topic': 'food', 'idea': 'coffee'}
+        candidates = [{'name': f'Cafe {n}', 'aliases': [f'C{n}', 'The Best Coffee Anywhere']} for n in range(12)]
+        candidates.append({'name': 'Made Up Café', 'aliases': []})
+        def verify(q, c, corpus, key):
+            made_up = c['name'].startswith('Made')
+            return {'valid': 0.95, 'mentions': {} if made_up else {'admissions': 2}, 'together': 0 if made_up else 1, 'wiki': None}
+        with patch.object(discover, 'brainstorm', return_value=candidates), patch.object(discover, 'verify', side_effect=verify):
+            found = discover.discover_one(question, None, 'k', log=lambda m: None)
+        self.assertEqual(len(found['answers']), 12)                                   # the unmentioned one is dropped
+        self.assertEqual(found['answers'][0]['aliases'], ['Cafe 0'])                   # aliases students never write: dropped
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'discovered.json'
+            path.write_text(json.dumps([found]))
+            [spec] = families.discovered_specs(path)
+        self.assertEqual((spec.family, spec.group, len(spec.entries)), ('lore', 'disc:food', 12))
+        self.assertTrue(gen.trusted_source(spec.source_url) and all(gen.trusted_source(e.url) for e in spec.entries))
+
+    def test_owner_ideas_are_read_from_the_idea_list(self):
+        import discover
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'ideas.txt'
+            path.write_text('## Food\n21. Name an MIT dining hall.\n22. Name a food truck that serves MIT students.\nnot an idea\n')
+            with patch.object(discover, 'IDEAS_FILE', path):
+                self.assertEqual(discover.owner_ideas(), ['Name an MIT dining hall.', 'Name a food truck that serves MIT students.'])
+
+
 class GameTests(unittest.TestCase):
     """The server keeps the answers, times each round and builds the score."""
 
@@ -864,7 +910,7 @@ class LimitTests(unittest.TestCase):
 
 
 class SupplyTests(unittest.TestCase):
-    """The next 11 days must always have full packs; the owner hears about it when they do not."""
+    """The next 7 days must always have full packs; the owner hears about it when they do not."""
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -891,13 +937,13 @@ class SupplyTests(unittest.TestCase):
 
     def test_short_supply_asks_the_llm_then_sends_an_urgent_email(self):
         calls = []
-        runway = lambda first, days, src=None, specs=None, log=None: (4, ['2026-12-15: 5 everyday, 2 deep'])
+        runway = lambda first, days, src=None, specs=None, log=None: (3, ['2026-12-15: 5 everyday, 2 deep'])
         good, _ = ops.keep_supply(dt.date(2026, 12, 14), log=lambda m: None, src=object(), runway=runway,
                                   all_specs=lambda *a, **k: {}, propose=lambda n, log=None, src=None: calls.append(n) or 0,
                                   has_llm=True, state_path=self.state)
-        self.assertEqual((good, calls), (4, [ops.POOLS_PER_ROUND]))        # one LLM round; nothing came back, so stop
+        self.assertEqual((good, calls), (3, [ops.POOLS_PER_ROUND]))        # one LLM round; nothing came back, so stop
         subject, body = self.mail[-1]
-        self.assertTrue(subject.startswith('URGENT FAILURE PLEASE FIX: Only 4 of 11 days'))
+        self.assertTrue(subject.startswith('URGENT FAILURE PLEASE FIX: Only 3 of 7 days'))
         self.assertIn('URGENT FAILURE PLEASE FIX', body)
         self.assertIn('LLM round 1: 0 new questions approved', body)
         ops.keep_supply(dt.date(2026, 12, 14), log=lambda m: None, src=object(), runway=runway, all_specs=lambda *a, **k: {},
@@ -919,6 +965,25 @@ class SupplyTests(unittest.TestCase):
                             propose=lambda n, log=None, src=None: events.append(('propose',)) or 3, has_llm=True, state_path=self.state)
         self.assertEqual(events[:5], [('review', ['batch1']), ('runway', 'batch1'), ('propose',),
                                       ('review', ['batch2']), ('runway', 'batch2')])
+
+    def test_short_supply_tries_experience_first_questions_first(self):
+        order = []
+        runway = lambda first, days, src=None, specs=None, log=None: (3, [])
+        ops.keep_supply(dt.date(2026, 12, 14), log=lambda m: None, src=object(), runway=runway, all_specs=lambda *a, **k: {},
+                        discover=lambda max_questions, log=None: order.append(('discover', max_questions)) or 2,
+                        propose=lambda n, log=None, src=None: order.append(('propose', n)) or 1,
+                        has_llm=True, state_path=self.state)
+        self.assertEqual(order, [('discover', ops.DISCOVER_PER_DAY), ('propose', ops.POOLS_PER_ROUND)])
+        self.assertIn('2 new questions approved (experience-first, discover.py)', self.mail[-1][1])
+
+    def test_a_short_supply_above_the_alert_line_tops_up_without_emailing(self):
+        calls = []
+        runway = lambda first, days, src=None, specs=None, log=None: (ops.ALERT_DAYS + 1, [])
+        good, _ = ops.keep_supply(dt.date(2026, 12, 14), log=lambda m: None, src=object(), runway=runway,
+                                  all_specs=lambda *a, **k: {}, propose=lambda n, log=None, src=None: calls.append(n) or 0,
+                                  has_llm=True, state_path=self.state)
+        self.assertEqual((good, calls), (ops.ALERT_DAYS + 1, [ops.POOLS_PER_ROUND]))   # still asks for more
+        self.assertEqual(self.mail, [])
 
     def test_a_full_supply_sends_nothing(self):
         runway = lambda first, days, src=None, specs=None, log=None: (11, [])
@@ -958,10 +1023,10 @@ class SupplyTests(unittest.TestCase):
         self.assertIn('catalog.mit.edu is down', next(b for s, b in self.mail if 'Tomorrow' in s))
 
     def test_preview_lists_every_tier(self):
-        text = ops.preview_text(dict(GAME_PACK, date='2026-12-15'), {'days': 11, 'checked': '2026-12-14 18:00'})
+        text = ops.preview_text(dict(GAME_PACK, date='2026-12-15'), {'days': 7, 'checked': '2026-12-14 18:00'})
         for tier in ('BRASS RAT (100)', 'SENIOR (85)', 'JUNIOR (60)', 'SOPHOMORE (30)', 'FROSH (10)'):
             self.assertIn(tier, text)
-        self.assertIn('Question supply: 11 of 11 days ready', text)
+        self.assertIn('Question supply: 7 of 7 days ready', text)
 
 
 class PrivacyPageTests(unittest.TestCase):
@@ -1215,6 +1280,15 @@ class QualityGateTests(unittest.TestCase):
                             self.spec('c', 'Name a former frat.')], log=lambda m: None, key='key')
         return asked
 
+    def test_hard_floors_reject_whatever_the_total(self):
+        good = dict(accessibility=10, correctness=9, entertainment=10, specificity=10, diversity=10, clarity=10, depth=10)
+        self.review([dict(good, n=1, entertainment=5), dict(good, n=2, clarity=4), dict(good, n=3, admin_wording=True)])
+        specs = [self.spec('a', 'Name an MIT dorm.'), self.spec('b', 'Name a hack on Kresge Oval.'), self.spec('c', 'Name a former frat.')]
+        self.assertTrue(all(quality.play(json.loads(quality.CACHE.read_text())[s.id]['scores']) >= quality.MIN_PLAY for s in specs))
+        self.assertEqual([quality.verdict(s) for s in specs], [False, False, False])
+        self.assertEqual([quality.hard_fail(json.loads(quality.CACHE.read_text())[s.id]) for s in specs],
+                         ['not fun enough', 'unclear what counts', 'administrative wording'])
+
     def test_catalog_answers_are_never_removed_and_editor_can_restore(self):
         specs = [self.spec(i, 'Name something.') for i in ('campus:food', 'course:15:professors', 'catalog:1:Hydrodynamics')]
         quality.CACHE.write_text(json.dumps({s.id: {'prompt': s.prompt, 'answers': quality.answers_hash(s), 'removed': ['k1', 'k2']}
@@ -1227,8 +1301,9 @@ class QualityGateTests(unittest.TestCase):
 
     def test_weights_and_the_bar(self):
         self.assertEqual(quality.total({k: 10 for k in quality.WEIGHTS}), 100)
-        self.assertEqual(quality.total({'accessibility': 8, 'correctness': 8, 'entertainment': 8, 'specificity': 8, 'diversity': 8}), 80)
-        good = dict(accessibility=9, correctness=9, entertainment=9, specificity=9, diversity=9)
+        self.assertEqual(quality.total({k: 8 for k in quality.WEIGHTS}), 80)
+        self.assertEqual(quality.total({k: 8 for k in quality.WEIGHTS} | {'correctness': 0}), 80)   # correctness is separate
+        good = dict(accessibility=9, correctness=9, entertainment=9, specificity=9, diversity=9, clarity=9, depth=9)
         self.review([dict(good, n=1), dict(good, n=2, accessibility=2, entertainment=3, reason='too obscure'),
                      dict(good, n=3, factual_error=True, correctness=1, reason='active groups listed as former')])
         self.assertEqual([quality.verdict(self.spec(i, p)) for i, p in [('a', 'Name an MIT dorm.'), ('b', 'Name a hack on Kresge Oval.'),
@@ -1252,7 +1327,7 @@ class QualityGateTests(unittest.TestCase):
     def test_disputed_answers_are_judged_from_evidence(self):
         import facts
         import propose_questions as pq
-        good = dict(accessibility=9, correctness=5, entertainment=9, specificity=9, diversity=9)
+        good = dict(accessibility=9, correctness=5, entertainment=9, specificity=9, diversity=9, clarity=9, depth=9)
         # The reviewer names doubted answers by their number in the list it was shown: the most familiar come first.
         self.review([dict(good, n=1, factual_error=True, disputed=[1, '[2]', 3]), dict(good, n=2), dict(good, n=3)])
         spec = self.spec('a', 'Name an MIT dorm.')
@@ -1271,7 +1346,7 @@ class QualityGateTests(unittest.TestCase):
 
     def test_a_doubt_that_matches_no_answer_fails_the_question(self):
         import facts
-        good = dict(accessibility=9, correctness=5, entertainment=9, specificity=9, diversity=9)
+        good = dict(accessibility=9, correctness=5, entertainment=9, specificity=9, diversity=9, clarity=9, depth=9)
         self.review([dict(good, n=1, factual_error=True, disputed=[1, 99]), dict(good, n=2), dict(good, n=3)])
         self.assertEqual(json.loads(quality.CACHE.read_text())['a']['unmatched'], ['99'])
         spec = self.spec('a', 'Name an MIT dorm.')
@@ -1283,7 +1358,7 @@ class QualityGateTests(unittest.TestCase):
         self.assertEqual((sorted(checks), unmatched), (['k3', 'k4'], ['Shafi Goldwaser']))
 
     def test_the_evidence_budget_counts_only_questions_that_need_checking(self):
-        good = dict(accessibility=9, correctness=9, entertainment=9, specificity=9, diversity=9)
+        good = dict(accessibility=9, correctness=9, entertainment=9, specificity=9, diversity=9, clarity=9, depth=9)
         self.review([dict(good, n=1), dict(good, n=2), dict(good, n=3, factual_error=True, correctness=5, disputed=[2])])
         calls = []
         def budget():
@@ -1296,7 +1371,7 @@ class QualityGateTests(unittest.TestCase):
         self.assertEqual((done, len(calls), check.call_count), (1, 1, 1))     # two clean questions did not use it up
 
     def test_review_score_decides_difficulty_and_order(self):
-        good = dict(accessibility=9, correctness=9, entertainment=9, specificity=9, diversity=9)
+        good = dict(accessibility=9, correctness=9, entertainment=9, specificity=9, diversity=9, clarity=9, depth=9)
         self.review([dict(good, n=1), dict(good, n=2, accessibility=5), dict(good, n=3, entertainment=4)])
         a, b, c = self.spec('a', 'Name an MIT dorm.'), self.spec('b', 'Name a hack on Kresge Oval.'), self.spec('c', 'Name a former frat.')
         self.assertEqual([quality.depth(s) for s in (a, b, c)], ['everyday', 'deep', 'everyday'])
@@ -1304,7 +1379,7 @@ class QualityGateTests(unittest.TestCase):
         self.assertIsNone(quality.depth(self.spec('a', 'Name a dorm.')))         # not reviewed: the corpus decides
 
     def test_reviews_are_cached_and_editors_can_overrule(self):
-        good = dict(accessibility=9, correctness=9, entertainment=9, specificity=9, diversity=9)
+        good = dict(accessibility=9, correctness=9, entertainment=9, specificity=9, diversity=9, clarity=9, depth=9)
         self.review([dict(good, n=1), dict(good, n=2, accessibility=1), dict(good, n=3)])
         asked = self.review([])
         asked.assert_not_called()                                              # nothing left to review
@@ -1317,7 +1392,7 @@ class QualityGateTests(unittest.TestCase):
         self.assertFalse(quality.passes(self.spec('z', 'Name anything.'), log=lambda m: None))   # fails closed
 
     def test_a_review_of_other_answers_does_not_count(self):
-        good = dict(accessibility=9, correctness=9, entertainment=9, specificity=9, diversity=9)
+        good = dict(accessibility=9, correctness=9, entertainment=9, specificity=9, diversity=9, clarity=9, depth=9)
         self.review([dict(good, n=1), dict(good, n=2), dict(good, n=3)])
         changed = self.spec('a', 'Name an MIT dorm.')
         changed.entries = changed.entries[:-1]
@@ -1341,3 +1416,114 @@ class BrassRatPolicyTests(unittest.TestCase):
         self.assertLess(int(brass.split()[-1]), 12)                            # one that students have mentioned
         unknown = self.build(lambda n: 0)
         self.assertIn('simply the rarest answer on the list', unknown['scoring'])
+
+
+class WeeklyCorpusTests(unittest.TestCase):
+    """New student writing is fetched once a week; a failure is emailed and retried the next day."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.state = Path(self.dir.name) / 'state.json'
+        self.mail = []
+        self.notify = patch.object(ops, 'notify', side_effect=lambda subject, body, log=print: self.mail.append(subject) or True)
+        self.notify.start()
+
+    def tearDown(self):
+        self.notify.stop()
+        self.dir.cleanup()
+
+    def run_on(self, day, fetch):
+        now = dt.datetime(2026, 12, day, 10, 0, tzinfo=ops.EASTERN)
+        ops.run(now, lambda d: GAME_PACK, log=lambda m: None, state_path=self.state, supply=lambda *a, **k: (7, []),
+                promote=lambda log=None: [], fetch_corpus=fetch)
+
+    def test_fetches_once_a_week(self):
+        fetched = []
+        fetch = lambda log=None, state_path=None: fetched.append(1)
+        for day in (14, 14, 15, 20):
+            self.run_on(day, fetch)
+        self.assertEqual(len(fetched), 1)
+        self.run_on(21, fetch)
+        self.assertEqual(len(fetched), 2)
+
+    def test_a_failed_fetch_is_emailed_and_retried(self):
+        def broken(log=None):
+            raise OSError('The Tech is down')
+        self.assertIsNone(REAL_REFRESH(log=lambda m: None, state_path=self.state, update=broken))
+        self.assertTrue(self.mail[-1].startswith('URGENT FAILURE PLEASE FIX: New student writing could not be fetched'))
+        self.assertTrue(ops.corpus_due(ops.load_state(self.state), dt.date(2026, 12, 15)))
+
+    def test_a_fetch_hands_the_new_writing_to_the_judge(self):
+        fresh = corpus_module.Corpus(docs=[{'title': 'new', 'text': 'Pset party at the Stud', 'source': 'admissions'}])
+        with patch.object(judge, '_CORPUS', object()):
+            self.assertEqual(REAL_REFRESH(log=lambda m: None, state_path=self.state, update=lambda log=None: 3,
+                                          rebuild=lambda: fresh), 3)
+            self.assertIs(judge._CORPUS, fresh)
+        self.assertEqual(ops.load_state(self.state)['corpusAdded'], 3)
+
+
+class PlayerDataTests(unittest.TestCase):
+    """Club counts (never who) and questions about players who chose to be answers."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.base = Path(self.dir.name)
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def save(self, rows):
+        profiles._write('profiles.json', {f'k{i:04d}': dict({'consent': 2, 'clubs': []}, **row) for i, row in enumerate(rows)}, self.base)
+
+    def test_club_counts_are_consented_merged_and_never_small(self):
+        rows = [{'clubs': ['Logarhythms']} for _ in range(3)] + [{'clubs': ['logarhythms!']}, {'clubs': ['Chess Club']},
+                {'clubs': ['Rare Club'], 'consent': 1}, {'clubs': ['Rare Club'], 'consent': 1}, {'clubs': ['Rare Club'], 'consent': 1}]
+        self.save(rows)
+        self.assertEqual(profiles.club_counts(self.base, min_profiles=1), {'Logarhythms': 4})   # Chess: 1 player; Rare: no consent
+        self.assertEqual(profiles.club_counts(self.base), {})                                    # fewer than 20 players listed clubs
+
+    def test_players_club_question_needs_enough_clubs_and_evidence_for_unlisted_ones(self):
+        rows = [{'clubs': [f'Group {c} {chr(65 + i)}{chr(65 + i)}' for i in range(4)]} for c in range(3) for _ in range(3)]
+        rows += [{'clubs': ['Made Up Club', 'Pset Party Society']} for _ in range(3)]
+        rows += [{'clubs': []}] * 10
+        self.save(rows)
+        src = FakeSources()
+        src.corpus = lambda: corpus_module.Corpus(docs=[{'title': '', 'text': 'the pset party society met', 'source': 'admissions'}] * 2)
+        with patch.object(profiles, 'CLUB_MIN_PROFILES', 1):
+            specs = families.player_club_specs(src, dt.date(2026, 12, 15), base=self.base)
+        self.assertEqual(len(specs), 1)
+        names = [e.aliases[0] for e in specs[0].entries]
+        self.assertIn('Pset Party Society', names)          # students write about it
+        self.assertNotIn('Made Up Club', names)              # nobody does: a joke entry stays out
+        self.assertEqual(specs[0].id, 'players:clubs:1')
+        self.assertTrue(all(e.members == 3 for e in specs[0].entries))
+
+    def test_people_questions_use_only_players_who_opted_in(self):
+        rows = [{'name': f'Student {i}', 'canBeAnswer': True, 'clubs': ['Logarhythms'], 'dorm': 'Baker House',
+                 'course': '6-3', 'year': 2027, 'role': 'undergrad'} for i in range(8)]
+        rows += [{'name': 'Private Person', 'canBeAnswer': False, 'clubs': ['Logarhythms'], 'dorm': 'Baker House'}]
+        rows += [{'name': 'Old Consent', 'canBeAnswer': True, 'consent': 1, 'clubs': ['Logarhythms']}]
+        self.save(rows)
+        specs = {s.prompt: s for s in families.player_people_specs(FakeSources(), dt.date(2026, 12, 15), base=self.base)}
+        self.assertEqual(sorted(specs), ['Name a member of Logarhythms.', 'Name someone in Course 6.',
+                                         'Name someone in the MIT Class of 2027.', 'Name someone who lives in Baker House.'])
+        names = {e.aliases[0] for s in specs.values() for e in s.entries}
+        self.assertEqual(names, {f'Student {i}' for i in range(8)})
+        self.assertTrue(all(e.key.startswith('player:') and 'k00' in e.key for s in specs.values() for e in s.entries))
+
+    def test_player_names_never_reach_an_llm_and_are_never_judged(self):
+        entries = [families.Entry(key=f'player:{i}', aliases=[f'Student {i}'], url='privacy.html') for i in range(8)]
+        spec = families.Spec(id='players:people:club:logs:1', family='people', category='', prompt='Name a member of Logs.',
+                             source_title='', source_url='', entries=entries, method='signal', scoring='', coverage='')
+        asked = []
+        with patch.object(propose_questions, 'api_key', return_value='key'), \
+             patch.object(propose_questions, 'ask', side_effect=lambda *a, **k: asked.append(a) or {}):
+            self.assertEqual(quality.review([spec], log=lambda m: None), 0)
+            self.assertTrue(quality.verdict(spec))
+            self.assertEqual((quality.depth(spec), quality.rank(spec)), ('deep', quality.PRIVATE_RANK))
+            question = {'id': spec.id, 'prompt': spec.prompt, 'answers': [[e.aliases, 10, {}] for e in entries]}
+            self.assertEqual(judge.write_rules({'questions': [question]}, log=lambda m: None), 0)
+        self.assertEqual(asked, [])
+        self.assertFalse(judge.judges(question))
+        ok, message = community.suggest({'id': 'p', 'date': '2026-12-15', 'questions': [question]}, 0, 'player-1', 'Someone Else')
+        self.assertFalse(ok)

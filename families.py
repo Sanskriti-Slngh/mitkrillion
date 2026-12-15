@@ -15,6 +15,7 @@ import dataclasses
 import datetime as dt
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import unicodedata
@@ -47,6 +48,7 @@ class Entry:
     context: tuple = ()           # e.g. every class number in the professor's course
     context_only: bool = False    # count only in documents mentioning a context phrase (slang: posts about MIT lingo)
     context_note: str = ''        # what those documents are about, for the answer detail ("about MIT lingo")
+    members: int = 0              # verified players who list this club on their profile (profiles.club_counts)
 
 
 @dataclasses.dataclass
@@ -392,7 +394,138 @@ def club_specs(src, day):
                                        if not (key == 'fsilg' and UMBRELLA.search(n))], method='pageviews',
                               scoring=CLUB_SCORING, coverage='Answers follow MIT Engage’s current directory, which changes as groups register.',
                               depth=depth, group='greek' if key == 'fsilg' else 'clubs'))
+    members = player_clubs(src)[0]
+    for spec in specs:
+        for e in spec.entries:
+            e.members = members.get(e.key, (None, None, 0))[2]
     return specs
+
+
+# ---- clubs players list on their profiles ---------------------------------------
+# Verified players can list their clubs (profiles.py). Only counts are used, never who: a club counts once
+# profiles.CLUB_MIN_PLAYERS different players list it, and nothing counts until profiles.CLUB_MIN_PROFILES
+# players have listed clubs. The counts make the MIT Engage club questions' rarity better (a club many
+# players are in scores less), and once enough clubs qualify they make a question of their own.
+PLAYER_CLUB_QUESTION_MIN = 10      # clubs needed for the players' club question (a new edition each time this doubles)
+PLAYER_CLUB_SCORING = ('Clubs the most players list on their profiles score least (only counts are used, never who); '
+                       'how often MIT students write about a club adds the rest.')
+
+
+def player_clubs(src, base=None):
+    """(matched, unmatched): clubs players list, matched to MIT Engage's directory where possible.
+    matched: answer key -> (name, url, players); unmatched: [(name, players)]."""
+    cached = getattr(src, '_player_clubs', None)
+    if cached is not None and base is None:
+        return cached
+    import profiles
+    counts = profiles.club_counts(base)
+    matched, unmatched = {}, []
+    if counts:
+        directory = {}
+        try:
+            categories, types = src.club_filters()
+            for params in [{'category': c} for c in categories] + [{'group_type': t} for t in types]:
+                url, groups = src.clubs(**params)
+                for gid, name, _ in groups:
+                    for alias in club_aliases(name):
+                        directory.setdefault(normalize(alias), ('club:' + gid, name, url))
+        except (OSError, ValueError, KeyError, AttributeError):
+            pass
+        for club, players in counts.items():
+            found = next((directory[normalize(a)] for a in [club] + club_aliases(club) if normalize(a) in directory), None)
+            if found:
+                key, name, url = found
+                matched[key] = (name, url, matched.get(key, (None, None, 0))[2] + players)
+            else:
+                unmatched.append((club, players))
+    result = (matched, unmatched)
+    if base is None:
+        try:
+            src._player_clubs = result
+        except AttributeError:
+            pass
+    return result
+
+
+# ---- questions about players (only those who opted in to being an answer) ------------------
+PEOPLE_QUESTION_MIN = 8      # opted-in players needed for one question (a new edition each time this doubles)
+PEOPLE_SCORING = ('Answers are MIT Krillion players who chose to be answers. Until enough people have played it, '
+                  'rarity is a guess; then it follows how often players name each person.')
+
+
+def _person_aliases(name):
+    words = name.split()
+    out = [name]
+    if len(words) >= 3:
+        out.append(f'{words[0]} {words[-1]}')
+    return list(dict.fromkeys(out))
+
+
+def player_people_specs(src, day, base=None):
+    """"Name a member of the Logarhythms", "Name someone who lives in Baker House", "Name someone in Course 6",
+    "Name someone in the Class of 2027": from players who ticked "I'm happy to be an answer" on their profile.
+    Players who did not tick it are never named. Nobody outside the game can confirm these answers, so the
+    answer judge does not judge them (see judge.judges)."""
+    import profiles
+    pool = profiles.answer_pool(base)
+    if not pool:
+        return []
+    matched, _ = player_clubs(src, base)
+    canonical = {normalize(a): name for name, _url, _n in matched.values() for a in club_aliases(name)}
+    groups = collections.defaultdict(dict)        # (kind, label) -> person key -> person
+    for person in pool:
+        for club in person['clubs']:
+            label = canonical.get(normalize(club), club)
+            groups[('club', label)][person['key']] = person
+        if person['dorm']:
+            groups[('dorm', person['dorm'])][person['key']] = person
+        course = re.match(r'\s*(?:course\s*)?([0-9]{1,2}[A-Z]?|[A-Z]{2,4})\b', person['course'], flags=re.I)
+        if course:
+            groups[('course', course.group(1).upper())][person['key']] = person
+        if person['year'] and person['role'] in ('undergrad', 'alum'):
+            groups[('year', str(person['year']))][person['key']] = person
+    prompts = {'club': 'Name a member of {}.', 'dorm': 'Name someone who lives in {}.',
+               'course': 'Name someone in Course {}.', 'year': 'Name someone in the MIT Class of {}.'}
+    specs = []
+    for (kind, label), people in sorted(groups.items()):
+        if len(people) < PEOPLE_QUESTION_MIN:
+            continue
+        people = sorted(people.values(), key=lambda p: p['key'])[:MAX_ANSWERS]
+        edition = int(math.log2(len(people) / PEOPLE_QUESTION_MIN)) + 1
+        entries = [Entry(key='player:' + p['key'], aliases=_person_aliases(p['name']), url='privacy.html', signal=0,
+                         detail='An MIT Krillion player who chose to be an answer') for p in people]
+        specs.append(Spec(id=f'players:people:{kind}:{normalize(label).replace(" ", "-")}:{edition}', family='people',
+                          category='MIT PEOPLE', prompt=prompts[kind].format(label),
+                          source_title='MIT Krillion players who chose to be answers', source_url='privacy.html',
+                          entries=entries, method='signal', scoring=PEOPLE_SCORING,
+                          coverage='Only players who ticked “I’m happy to be an answer” are listed; anyone else is not counted.',
+                          depth='deep', group='players'))
+    return specs
+
+
+def player_club_specs(src, day, base=None):
+    """"Name an MIT club or student group.", answered from the clubs players list. A club outside MIT
+    Engage's directory counts only if MIT student writing mentions it too (so a joke entry cannot get in)."""
+    matched, unmatched = player_clubs(src, base)
+    corpus = src.corpus() if hasattr(src, 'corpus') else None
+    engage = getattr(src, 'ENGAGE', 'https://engage.mit.edu/club_signup')
+    entries = [Entry(key=key, aliases=club_aliases(name) or [name], url=url, signal=players, members=players)
+               for key, (name, url, players) in matched.items()]
+    for name, players in unmatched:
+        if corpus and len(corpus.posts(name)) >= 2:
+            entries.append(Entry(key='pclub:' + normalize(name).replace(' ', '-'), aliases=club_aliases(name) or [name],
+                                 url=engage + '?view=all', signal=players, members=players))
+    if len(entries) < PLAYER_CLUB_QUESTION_MIN:
+        return []
+    entries.sort(key=lambda e: (-e.members, e.key))
+    entries = entries[:MAX_ANSWERS]
+    edition = int(math.log2(len(entries) / PLAYER_CLUB_QUESTION_MIN)) + 1
+    return [Spec(id=f'players:clubs:{edition}', family='clubs', category='CLUBS & STUDENT LIFE',
+                 prompt='Name an MIT club or student group.',
+                 source_title='Clubs MIT Krillion players list on their profiles (counts only)', source_url=engage + '?view=all',
+                 entries=entries, method='signal', scoring=PLAYER_CLUB_SCORING,
+                 coverage='Answers are clubs several verified players list. Any other real MIT club is judged when a player types it.',
+                 depth='everyday', group='clubs')]
 
 
 # ---- Greek life (Wikipedia's list of MIT fraternities and sororities) ----------
@@ -1138,7 +1271,7 @@ def course_specs(src, day):
     return specs
 
 
-GENERATORS = {'people': [people_specs], 'clubs': [club_specs, greek_specs], 'lore': [lore_specs, campus_specs, slang_specs, geography_specs],
+GENERATORS = {'people': [people_specs, player_people_specs], 'clubs': [club_specs, greek_specs, player_club_specs], 'lore': [lore_specs, campus_specs, slang_specs, geography_specs],
               'hacks': [hack_specs], 'news': [news_specs], 'academics': [catalog_specs, course_specs]}
 
 
@@ -1163,6 +1296,11 @@ def all_specs(src, day, log=print):
             specs[spec.family].append(spec)
     except (OSError, ValueError, KeyError) as exc:
         log(f'Approved proposals unavailable: {exc}')
+    try:
+        for spec in discovered_specs():
+            specs[spec.family].append(spec)
+    except (OSError, ValueError, KeyError) as exc:
+        log(f'Discovered questions unavailable: {exc}')
     corpus = src.corpus() if hasattr(src, 'corpus') else None
     if corpus:
         classify_depth(specs, corpus)
@@ -1219,6 +1357,30 @@ def proposal_specs(specs_by_family, path=None):
                         coverage='Prompt proposed with an LLM and approved by a person; every answer comes from '
                                  + (p.get('source_title') or found[0][1].source_title) + '.',
                         group='llm:' + p.get('pool', '')))
+    return out
+
+
+DISCOVERED = Path(__file__).resolve().parent / 'data' / 'proposals' / 'discovered.json'
+
+
+def discovered_specs(path=None):
+    """Experience-first questions (discover.py): each answer was checked by the answer judge against student
+    writing or its Wikipedia article. Rarity comes from how often students write about each one."""
+    path = Path(path or DISCOVERED)
+    if not path.exists():
+        return []
+    out = []
+    for q in json.loads(path.read_text(encoding='utf-8')):
+        entries = [Entry(key=a['key'], aliases=list(a['aliases']), url=a['url'], signal=a.get('mentions', 0),
+                         detail='Checked against student writing' if 'mitadmissions' in a['url'] else 'Checked against Wikipedia')
+                   for a in q['answers']]
+        out.append(Spec(id=q['id'], family=q['family'], category=FAMILY_NAMES.get(q['family'], 'MIT'), prompt=q['prompt'],
+                        source_title='MIT student writing and Wikipedia, each answer checked by an answer judge',
+                        source_url='https://mitadmissions.org/blogs/', entries=entries, method='signal',
+                        scoring='Answers MIT students write about most score least (admissions blogs, The Tech, H2GAMIT).',
+                        coverage='Answers found from student writing and checked against evidence. Other correct answers '
+                                 'are judged when a player types them.',
+                        group='disc:' + q.get('topic', 'culture')))
     return out
 
 
@@ -1346,6 +1508,10 @@ def build_question(spec, src, day, stats=None, extra_aliases=None, min_plays=25)
         fam = _rank_pct([e.familiarity or 0 for e in entries])
         sig = _rank_pct([e.signal or 0 for e in entries])
         common = {e.key: 0.7 * f + 0.3 * g for e, f, g in zip(entries, fam, sig)}
+        if spec.method != 'signal' and any(e.members for e in entries):
+            # Clubs players list on their profiles: how many are in a club is direct evidence of how well known it is.
+            mem = _rank_pct([e.members for e in entries])
+            common = {e.key: 0.5 * f + 0.2 * g + 0.3 * m for e, f, g, m in zip(entries, fam, sig, mem)}
         for e in entries:
             if e.familiarity:
                 note = e.written or f'Mentioned in {e.familiarity:,} MIT student blog post{"" if e.familiarity == 1 else "s"}'
@@ -1353,6 +1519,9 @@ def build_question(spec, src, day, stats=None, extra_aliases=None, min_plays=25)
         entries.sort(key=lambda e: (common[e.key], stable(spec.id + e.key)))
     else:
         entries.sort(key=lambda e: (-(e.signal or 0), stable(spec.id + e.key)))  # most common first
+    for e in entries:
+        if e.members:
+            e.detail = f'Listed by {e.members} MIT Krillion players' + (' · ' + e.detail if e.detail else '')
     # Player statistics, where enough exist, replace the source estimate for that answer.
     n = len(entries)
     observed = {e.key: stats[e.key]['picked'] / stats[e.key]['offered'] for e in entries

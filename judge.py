@@ -67,6 +67,12 @@ def enabled():
     return bool(api_key())
 
 
+def judges(question):
+    """Whether the judge may decide answers to this question. Questions about players (players:people:...)
+    have no outside source to check membership against, so only the listed answers count."""
+    return not str(question.get('id', '')).startswith('players:people:')
+
+
 def model():
     return mailer.env().get('LIQUID_MODEL') or 'd1.3'
 
@@ -243,7 +249,7 @@ def wikipedia(phrase, keywords):
         pages = sorted(_wiki({'action': 'query', 'generator': 'search', 'gsrsearch': query.strip(), 'gsrlimit': 4,
                               'prop': 'extracts', 'exintro': 1, 'explaintext': 1, 'exlimit': 4}).get('pages', []),
                        key=lambda p: p.get('index', 99))
-        named = [p for p in pages if words and words[-1] in normalize(p['title'])
+        named = [p for p in pages if words and all(w in normalize(p['title']).split() for w in words)   # every word of the name
                  and 'may refer to' not in p.get('extract', '')[:300]]
         if named:
             article = max(named, key=lambda p: (sum(w in p.get('extract', '').lower() for w in subject), -p.get('index', 99)))
@@ -338,7 +344,8 @@ def write_rules(pack, log=print, key=None, provider=None):
     data/judge/rules.json and shown in the owner's preview email. Returns how many were written."""
     import propose_questions as pq
     rules = _load_rules()
-    todo = [q for q in pack['questions'] if (rules.get(q.get('id', '')) or {}).get('prompt') != q['prompt']]
+    todo = [q for q in pack['questions'] if (rules.get(q.get('id', '')) or {}).get('prompt') != q['prompt']
+            and judges(q)]   # questions about players: their names never go to an LLM, and the judge skips them anyway
     provider = provider or ('openai' if pq.api_key('openai') else 'groq')   # OpenAI knows MIT better, when there is a key
     key = key or pq.api_key(provider)
     if not todo or not key:

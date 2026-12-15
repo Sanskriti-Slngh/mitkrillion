@@ -83,6 +83,8 @@ def view(pack, index, player_id, community_dir=None):
 def suggest(pack, index, player_id, text, community_dir=None):
     """Add a suggestion. Returns (ok, message)."""
     question = _question(pack, index)
+    if str(question.get('id', '')).startswith('players:people:'):
+        return False, 'Only players who chose to be answers are on this list, so it takes no suggestions.'
     text = clean_text(text)
     if len(normalize(text)) < 2:
         return False, 'Type an answer to suggest.'

@@ -279,10 +279,46 @@ def card(profile):
     return shown
 
 
-def club_counts(base=None):
-    """How many verified players list each club (an aggregate, never who)."""
-    counts = {}
+CLUB_MIN_PLAYERS = 3       # a club is counted only once this many different players list it (never who)
+CLUB_MIN_PROFILES = 20     # and only once this many players have listed any clubs, so small numbers say nothing
+
+
+def club_counts(base=None, min_players=None, min_profiles=None):
+    """How many verified players list each club: an aggregate, never who. Only profiles saved under the
+    consent that covers clubs count; spellings that differ only in case or punctuation are merged (the
+    most common spelling is kept). Clubs fewer than min_players list are left out, and nothing is
+    returned until min_profiles players have listed clubs."""
+    import unicodedata
+    min_players = CLUB_MIN_PLAYERS if min_players is None else min_players
+    min_profiles = CLUB_MIN_PROFILES if min_profiles is None else min_profiles
+    def key(club):
+        value = unicodedata.normalize('NFKD', str(club).lower()).replace("'", '').replace('\u2019', '')
+        return ' '.join(re.sub(r'[^a-z0-9+]+', ' ', value).split())
+    counts, spellings, listing = {}, {}, 0
     for profile in _read('profiles.json', {}, base).values():
+        if _consented(profile) < 2:
+            continue
+        clubs = {}
         for club in profile.get('clubs', []):
-            counts[club] = counts.get(club, 0) + 1
-    return counts
+            if key(club):
+                clubs.setdefault(key(club), club)
+        listing += bool(clubs)
+        for k, club in clubs.items():
+            counts[k] = counts.get(k, 0) + 1
+            spellings.setdefault(k, {})[club] = spellings.setdefault(k, {}).get(club, 0) + 1
+    if listing < min_profiles:
+        return {}
+    return {max(spellings[k], key=lambda c: (spellings[k][c], c)): n for k, n in counts.items() if n >= min_players}
+
+
+def answer_pool(base=None):
+    """Players who ticked "I'm happy to be an answer in a future question" (and saved under the consent that
+    shows dorm and clubs): what questions about players may use. The key is the profile's own opaque id
+    (an HMAC, never the email). Deleting a profile removes the player from every pack built afterwards."""
+    out = []
+    for key, profile in _read('profiles.json', {}, base).items():
+        if profile.get('canBeAnswer') is True and _consented(profile) >= 2 and (profile.get('name') or '').strip():
+            out.append({'key': key[:16], 'name': profile['name'].strip(), 'role': profile.get('role'),
+                        'year': profile.get('year'), 'course': profile.get('course') or '',
+                        'dorm': profile.get('dorm') or '', 'clubs': list(profile.get('clubs') or [])})
+    return out

@@ -2,9 +2,11 @@
 
 * Today's pack exists, and from 6 pm Eastern tomorrow's pack is built.
 * The supply of never-asked questions always covers the next SUPPLY_DAYS days with full packs
-  (five everyday questions each). If it does not, the LLM proposes more questions; if the supply is
-  still short, the owner gets an URGENT email.
+  (five everyday questions each). If it does not, the LLM proposes more questions; if fewer than
+  ALERT_DAYS days are still ready, the owner gets an URGENT email.
 * Every evening the owner gets tomorrow's questions by email, to check them before midnight.
+* Once a week, new student writing is fetched from every source (corpus.py: admissions blogs, The Tech,
+  How to Get Around MIT), in the background, so new questions keep drawing on what students write now.
 * Any failure sends an URGENT email (at most one per problem every ALERT_HOURS hours).
 
 The owner's address is ADMIN_EMAIL in .env (it is not in the code, so it stays out of git).
@@ -17,6 +19,7 @@ import datetime as dt
 import json
 import smtplib
 import socket
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -28,12 +31,15 @@ import mailer
 import judge
 import quality
 
-SUPPLY_DAYS = 11
+SUPPLY_DAYS = 7               # a week of questions always ready; the top-ups stop once this many days are covered
+ALERT_DAYS = 4                # URGENT email only when fewer days than this are ready (the top-ups still aim for SUPPLY_DAYS)
+DISCOVER_PER_DAY = 4          # experience-first questions tried per day when the supply is short
 EVIDENCE_CHECKS_PER_DAY = 5   # questions whose doubted answers are checked against evidence each day
 QUALITY_REQUESTS_PER_DAY = 10   # about 50 questions a day get their editorial review ahead of time
 TOP_UP_ROUNDS = 2        # LLM rounds per day when the supply is short (about 32 requests each; Groq's free tier allows 100 a day)
 POOLS_PER_ROUND = 8
 ALERT_HOURS = 6
+CORPUS_EVERY_DAYS = 7         # fetch new student writing this often
 PREPARE_HOUR = 18        # tomorrow's pack is built (and emailed) from 6 pm Eastern
 STATE = gen.ROOT / 'data' / 'ops' / 'state.json'
 EASTERN = ZoneInfo('America/New_York')
@@ -140,7 +146,7 @@ def preview_text(pack, supply=None, judged=()):
 
 
 def keep_supply(today, log=print, src=None, propose=None, runway=None, all_specs=None, has_llm=None, state_path=None,
-                review_quality=True):
+                review_quality=True, discover=None):
     """Make sure the next SUPPLY_DAYS days can get full packs; ask the LLM for more if not.
     Returns (good days, notes)."""
     import propose_questions
@@ -174,21 +180,31 @@ def keep_supply(today, log=print, src=None, propose=None, runway=None, all_specs
     tried = []
     while good < SUPPLY_DAYS and has_llm and len(tried) < TOP_UP_ROUNDS:
         log(f'Only {good} of {SUPPLY_DAYS} days of questions ready; asking the LLM for more')
+        # First round: experience-first questions (discover.py), when the answer judge can verify answers.
+        first_round = not tried
+        use_discover = first_round and (discover is not None or judge.enabled())
         try:
-            added = propose(POOLS_PER_ROUND, log=log, src=src)
+            if use_discover:
+                import discover as discover_module
+                added = (discover or discover_module.run)(max_questions=DISCOVER_PER_DAY, log=log)
+            else:
+                added = propose(POOLS_PER_ROUND, log=log, src=src)
         except Exception as exc:  # noqa: BLE001 - reported below
             tried.append(f'LLM round {len(tried) + 1} failed: {exc}')
+            if use_discover:
+                continue                # the older pool-based generator still gets its turn
             break
-        tried.append(f'LLM round {len(tried) + 1}: {added} new questions approved')
+        tried.append(f'LLM round {len(tried) + 1}: {added} new questions approved'
+                     + (' (experience-first, discover.py)' if use_discover else ''))
         specs = all_specs(src, first, log=quiet)
         check_backlog(specs)       # new questions count only once reviewed: review them before measuring again
         good, notes = runway(first, SUPPLY_DAYS, src=src, specs=specs, log=quiet)
-        if not added:
+        if not added and not use_discover:
             break
     state = load_state(state_path)
     state['supply'] = {'days': good, 'checked': dt.datetime.now(EASTERN).strftime('%Y-%m-%d %H:%M'), 'notes': notes}
     save_state(state, state_path)
-    if good < SUPPLY_DAYS:
+    if good < ALERT_DAYS:
         details = '\n'.join(['Day by day:'] + [f'  {n}' for n in notes]
                             + ['', 'LLM top-up: ' + ('; '.join(tried) if tried else
                                                      'not tried (no GROQ_API_KEY in .env)' if not has_llm else 'not needed')]
@@ -198,11 +214,48 @@ def keep_supply(today, log=print, src=None, propose=None, runway=None, all_specs
               f'The game keeps running. In {good} days it will run out of fresh questions and start '
               'filling packs with deeper questions, then fail.', log, state_path)
     else:
-        log(f'Question supply: {good} days ready')
+        log(f'Question supply: {good} of {SUPPLY_DAYS} days ready' + ('' if good >= SUPPLY_DAYS else
+            f' (no alert: the URGENT email is sent below {ALERT_DAYS} days)'))
     return good, notes
 
 
-def run(now, get_pack, log=print, state_path=None, build=None, write=None, supply=None, promote=None):
+_CORPUS_RUNNING = threading.Lock()
+
+
+def refresh_corpus(log=print, state_path=None, update=None, rebuild=None):
+    """Fetch new student writing from every source, rebuild the word index, and hand it to the answer judge.
+    Runs in its own thread (The Tech is fetched politely, one page a second); a failure sends an URGENT email."""
+    if not _CORPUS_RUNNING.acquire(blocking=False):
+        return None
+    try:
+        import corpus as corpus_module
+        added = (update or corpus_module.update)(log=lambda m: None)
+        fresh = (rebuild or corpus_module.Corpus)()
+        if judge._CORPUS is not None:
+            judge._CORPUS = fresh
+        log(f'Student writing: {added} new documents fetched; {fresh.size:,} in all')
+        state = load_state(state_path)
+        state['corpusAdded'] = added
+        save_state(state, state_path)
+        return added
+    except Exception:  # noqa: BLE001
+        alert('corpus', 'New student writing could not be fetched', traceback.format_exc(),
+              'Nothing breaks: questions keep using the writing already stored, and the fetch is tried again tomorrow.',
+              log, state_path)
+        state = load_state(state_path)
+        state.pop('corpusFetched', None)          # try again at the next daily check
+        save_state(state, state_path)
+        return None
+    finally:
+        _CORPUS_RUNNING.release()
+
+
+def corpus_due(state, today):
+    last = state.get('corpusFetched')
+    return not last or (today - dt.date.fromisoformat(last)).days >= CORPUS_EVERY_DAYS
+
+
+def run(now, get_pack, log=print, state_path=None, build=None, write=None, supply=None, promote=None, fetch_corpus=None):
     """One pass of the background job (every 30 minutes). Never raises."""
     build = build or gen.build_pack
     write = write or gen.write_pack
@@ -274,3 +327,13 @@ def run(now, get_pack, log=print, state_path=None, build=None, write=None, suppl
             if sent:
                 state['preview'] = tomorrow.isoformat()
             save_state(state, state_path)
+
+    # 5. Once a week: new student writing from every source, fetched in the background.
+    state = load_state(state_path)
+    if corpus_due(state, today):
+        state['corpusFetched'] = today.isoformat()
+        save_state(state, state_path)
+        if fetch_corpus:
+            fetch_corpus(log=log, state_path=state_path)
+        else:
+            threading.Thread(target=refresh_corpus, kwargs={'log': log, 'state_path': state_path}, daemon=True).start()

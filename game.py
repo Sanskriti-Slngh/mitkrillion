@@ -201,7 +201,8 @@ def answer(pack, player_id, index, text, name=None, timed_out=False, stats_dir=N
             game = _load(pack, stats_dir).get(pack['id'], {}).get(player_id) or {}
             current = game.get('round') or {}
             ask = (current.get('index') == index and len(game.get('rounds', [])) == index and index < len(pack['questions'])
-                   and match(pack['questions'][index], text) is None and len(text) >= 3)
+                   and match(pack['questions'][index], text) is None and len(text) >= 3
+                   and judge.judges(pack['questions'][index]))
             if ask:
                 data = _load(pack, stats_dir)
                 current = data[pack['id']][player_id]['round']
