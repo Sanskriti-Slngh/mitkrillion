@@ -9,7 +9,8 @@ or source page. The model is asked to judge only from that text:
   contradicted   the evidence shows it does not
   insufficient   the evidence does not say
 
-Contradicted and insufficient answers are removed from the question (quality.json keeps the verdict,
+A "supported" verdict counts only if its quote really appears in the evidence (models invent quotes);
+otherwise it becomes insufficient. Contradicted and insufficient answers are removed from the question (quality.json keeps the verdict,
 the quote and the URL). If fewer than 7 answers remain, the question is not published.
 """
 from __future__ import annotations
@@ -39,6 +40,17 @@ def _focus(text, words, limit=EVIDENCE_CHARS):
     return (head + ' … ' + ' '.join(picked))[:limit]
 
 
+def _find_in(text, names):
+    """Where the first of names appears in text (case and spacing ignored), as a position in text itself; -1 if absent."""
+    for name in names:
+        words = re.findall(r'[A-Za-z0-9]+', name)
+        if words:
+            found = re.search(r'[^A-Za-z0-9]+'.join(map(re.escape, words)), text, flags=re.I)
+            if found:
+                return found.start()
+    return -1
+
+
 def evidence_for(entry, prompt, src):
     """(url, text) to judge one answer by: its Wikipedia article, else its source page."""
     words = [w for w in re.findall(r'[a-z]{4,}', prompt.lower()) if w not in ('name', 'that', 'with', 'from', 'someone')]
@@ -53,25 +65,49 @@ def evidence_for(entry, prompt, src):
     if entry.url:
         page = src.fetch(entry.url, 30 * 86400)
         text = ' '.join(re.sub(r'<[^>]+>', ' ', re.sub(r'<(script|style).*?</\1>', ' ', page, flags=re.S)).split())
-        name = families.normalize(entry.aliases[0])
-        at = families.normalize(text).find(name)
+        at = _find_in(text, entry.aliases)
         return entry.url, (text[max(0, at - 1200):at + 1200] if at >= 0 else _focus(text, words))
     return None, ''
 
 
-def find(spec, name):
-    key = families.normalize(name)
+def find(spec, ref):
+    """The entry a review named: by its answer id, or (older reviews) by one of its spellings."""
+    by_key = next((e for e in spec.entries if e.key == ref), None)
+    if by_key:
+        return by_key
+    key = families.normalize(ref)
     return next((e for e in spec.entries if any(families.normalize(a) == key for a in e.aliases)), None)
 
 
-def check(spec, names, src, key, provider='groq', log=print):
-    """Judge each disputed answer from evidence: {entry key: {"verdict", "quote", "url", "answer"}}."""
+MIN_QUOTE = 20   # characters: a shorter "quote" proves nothing
+
+
+def _plain(text):
+    return ' '.join(re.sub(r'[^a-z0-9]+', ' ', text.lower()).split())
+
+
+def quoted(quote, evidence):
+    """Does the quote really appear in the evidence? Pieces separated by an ellipsis are checked one by one."""
+    pieces = [_plain(p) for p in re.split(r'\.\.\.|…', quote or '')]
+    pieces = [p for p in pieces if p]
+    plain = _plain(evidence)
+    return bool(pieces) and any(len(p) >= MIN_QUOTE for p in pieces) and all(p in plain for p in pieces)
+
+
+def check(spec, refs, src, key, provider='groq', log=print):
+    """Judge each disputed answer from evidence. Returns ({entry key: {"verdict", "quote", "url", "answer"}},
+    [refs that match no answer]): every doubted answer gets a verdict or is reported, never silently skipped."""
     import propose_questions as pq
     out = {}
     items = []
-    for name in names:
-        entry = find(spec, name)
-        if not entry or entry.key in out:
+    unmatched = []
+    for ref in refs:
+        entry = find(spec, ref)
+        if not entry:
+            unmatched.append(ref)
+            log(f'  “{ref}” was doubted in “{spec.prompt}” but matches no answer')
+            continue
+        if entry.key in out or any(entry is e for e, _, _ in items):
             continue
         try:
             url, text = evidence_for(entry, spec.prompt, src)
@@ -92,11 +128,13 @@ def check(spec, names, src, key, provider='groq', log=print):
                                                     'JSON: {"checks": [{"n": 1, "verdict": "...", "quote": "..."}]}'}],
                        key, provider=provider)
         rows = {r.get('n'): r for r in (reply.get('checks', []) if isinstance(reply, dict) else []) if isinstance(r, dict)}
-        for n, (entry, url, _) in enumerate(part, 1):
+        for n, (entry, url, text) in enumerate(part, 1):
             row = rows.get(n, {})
             verdict = row.get('verdict') if row.get('verdict') in ('supported', 'contradicted', 'insufficient') else 'insufficient'
+            if verdict == 'supported' and not quoted(str(row.get('quote', '')), text):
+                verdict = 'insufficient'     # the quote is not in the evidence: the support is not shown
             out[entry.key] = {'answer': entry.aliases[0], 'verdict': verdict, 'quote': str(row.get('quote', ''))[:300], 'url': url}
     for result in out.values():
         if result['verdict'] != 'supported':
             log(f'  removed “{result["answer"]}” from “{spec.prompt}”: {result["verdict"]}')
-    return out
+    return out, unmatched

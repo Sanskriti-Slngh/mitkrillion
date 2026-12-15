@@ -20,12 +20,17 @@ import quality
 # Tests never call the real LLM or read the real editorial verdicts.
 _TEST_DIR = tempfile.TemporaryDirectory()
 patch.object(propose_questions, 'api_key', return_value=None).start()
+import judge
+patch.object(judge, 'api_key', return_value=None).start()      # nor the answer judge (Liquid d1.3)
 patch.object(quality, 'CACHE', Path(_TEST_DIR.name) / 'quality.json').start()
 
 class _Reviewed:
     """Pack building in tests: every question has passed editorial review (the gate itself is tested in QualityGateTests)."""
     verdict = staticmethod(lambda spec, data=None: True)
     passes = staticmethod(lambda spec, ask=True, log=print: True)
+    _load = staticmethod(lambda: {})
+    depth = staticmethod(lambda spec, data=None: None)       # keep the corpus's everyday/deep
+    rank = staticmethod(lambda spec, data=None: 0)
 
 
 patch.object(gen, 'quality', _Reviewed).start()
@@ -207,7 +212,7 @@ class DailyPackTests(unittest.TestCase):
         everyday = [q for q in pack['questions'] if q['depth'] == 'everyday']
         self.assertEqual(len(everyday), gen.EVERYDAY_PER_DAY)
         courses = [q for q in everyday if q['id'].startswith('course:')]
-        clubs = [q for q in pack['questions'] if q['id'].startswith(('clubs:cat:', 'clubs:type:')) or q.get('family') == 'clubs' and q['id'].startswith('llm:')]
+        clubs = [q for q in pack['questions'] if gen.SAME_TOPIC.get(q.get('group'), q.get('group')) == 'clubs']   # Greek life is its own topic
         self.assertLessEqual(len(courses), 1)
         self.assertLessEqual(len(clubs), 2)                                   # two club questions a day at most
         self.assertEqual(len({q['id'] for q in clubs}), len(clubs))          # each from its own category
@@ -630,6 +635,118 @@ PROFS = {'id': 'course:6:professors', 'family': 'academics', 'category': 'COURSE
 GAME_PACK = {'date': '2026-12-14', 'id': 'pack-game', 'kind': 'mit-sourced', 'questions': [HACKS, PROFS] + [HACKS] * 5}
 
 
+DINING = {'id': 'campus:food', 'family': 'lore', 'category': 'CAMPUS', 'prompt': 'Name a place to eat on MIT’s campus.',
+          'coverage': 'MIT dining halls and campus cafés.', 'answers': [
+    [['Maseeh Hall dining', 'Maseeh'], 10, {}], [['Lobdell'], 10, {}], [['Baker dining', 'Baker'], 30, {}],
+    [['McCormick Hall dining', 'McCormick'], 60, {}], [['Koch Café'], 85, {}], [['Forbes Family Café', 'Forbes'], 100, {}]]}
+JUDGE_PACK = {'date': '2026-12-14', 'id': 'pack-judge', 'kind': 'mit-sourced', 'questions': [DINING] * 7}
+
+
+def decision(tier=None, meant=None):
+    """A fake d1.3 reply. tier: (label, probability the answer is valid); label NONE means not valid.
+    meant: (label, probability)."""
+    out = {}
+    if tier:
+        label, p = tier
+        out['valid'] = {'type': 'noul', 'noul': 1 - p if label == 'NONE' else p}
+        out['tier'] = {'type': 'choice', 'choice': 'FROSH' if label == 'NONE' else label, 'confidence': 0.3,
+                       'probabilities': {k: 0.25 for k in judge.CRITERIA}}
+    if meant:
+        label, p = meant
+        out['meant'] = {'type': 'choice', 'choice': label, 'confidence': p, 'probabilities': {label: p}}
+    return out
+
+
+class JudgeTests(unittest.TestCase):
+    """Answers not on the list: spelling, did-you-mean, and the d1.3 verdict, saved for everyone."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.stats = self.dir.name
+        self.quiet = patch.object(judge, 'evidence', return_value=([], {}))
+        self.quiet.start()
+
+    def tearDown(self):
+        self.quiet.stop()
+        self.dir.cleanup()
+
+    def decide(self, text, reply=None, error=None):
+        with patch.object(judge, 'call', side_effect=error or (lambda body, key=None: reply)) as call:
+            return judge.decide(JUDGE_PACK, 0, text, stats_dir=self.stats, key='k'), call
+
+    def test_spelling_prefers_the_questions_own_words(self):
+        self.assertEqual(judge.spelling(DINING, 'mcormick'), 'mccormick')       # an MIT name, not an English word
+        self.assertIsNone(judge.spelling(DINING, 'maseeh'))                      # English spellcheck would say "master"
+        self.assertEqual(judge.candidates(DINING, 'mcormick dinning', 'mccormick dining')[0][1], 'McCormick Hall dining')
+
+    def test_a_typo_of_a_listed_answer_scores_as_that_answer(self):
+        verdict, call = self.decide('mcormik dinnig', decision(tier=('JUNIOR', 0.9), meant=('answer 1', 0.93)))
+        self.assertEqual((verdict['kind'], verdict['row'][0][0], verdict['row'][1]), ('listed', 'McCormick Hall dining', 60))
+        body = call.call_args[0][0]
+        self.assertEqual(body['questions']['meant']['criteria']['answer 1'], 'McCormick Hall dining')
+
+    def test_an_unlisted_answer_gets_a_tier_but_never_the_brass_rat(self):
+        verdict, call = self.decide('Anna’s Taqueria', decision(tier=('SOPHOMORE', 0.82)))
+        self.assertEqual(verdict['name'], 'Anna’s Taqueria')
+        self.assertEqual((verdict['kind'], verdict['row'][1]), ('new', 30))
+        body = call.call_args[0][0]
+        self.assertEqual(set(body['questions']['tier']['criteria']), {'FROSH', 'SOPHOMORE', 'JUNIOR', 'SENIOR'})
+        self.assertEqual(body['questions']['valid']['type'], 'noul')
+        self.assertNotIn('Brass', json.dumps(body['questions']))
+        self.assertIn('not a complete list', body['questions']['valid']['instructions'])
+        self.assertEqual(body['state']['player_answer'], 'Anna’s Taqueria')     # the player's text is data in the state
+        # Saved: the next player who types it gets the same verdict, without another call.
+        again, call = self.decide('anna’s taqueria', error=AssertionError('no second call'))
+        self.assertEqual(again['row'][1], 30)
+
+    def test_the_model_picks_typed_or_corrected_spelling(self):
+        reply = decision(tier=('JUNIOR', 0.9))
+        reply['reading'] = {'type': 'choice', 'choice': 'spelling suggestion', 'confidence': 0.9}
+        with patch.object(judge, 'spelling', return_value='baker house'):
+            verdict, call = self.decide('bakr house', reply)
+        self.assertEqual(call.call_args[0][0]['questions']['reading']['criteria'],
+                         {'as typed': '"bakr house"', 'spelling suggestion': '"baker house"'})
+        self.assertEqual(verdict['name'], 'Baker House')
+
+    def test_doubtful_answers_score_nothing(self):
+        self.assertIsNone(self.decide('the moon', decision(tier=('NONE', 0.9)))[0]['row'])
+        self.assertIsNone(self.decide('somewhere', decision(tier=('SENIOR', 0.55)))[0]['row'])   # not shown to be valid
+        verdict, _ = self.decide('Shaw’s', error=OSError('timed out'))
+        self.assertEqual((verdict['kind'], verdict['row']), ('none', None))
+        retry, _ = self.decide('Shaw’s', decision(tier=('FROSH', 0.9)))           # an outage is not saved: asked again
+        self.assertEqual(retry['row'][1], 10)
+
+    def test_without_wikipedia_nothing_is_decided_or_saved(self):
+        with patch.object(judge, 'evidence', side_effect=judge.EvidenceUnavailable('429')):
+            verdict, call = self.decide('Simon Johnson', decision(tier=('SENIOR', 0.9)))
+        self.assertEqual((verdict['kind'], verdict['row'], call.call_count), ('none', None, 0))
+        retry, _ = self.decide('Simon Johnson', decision(tier=('SENIOR', 0.9)))   # judged properly once it is back
+        self.assertEqual(retry['row'][1], 85)
+
+    def test_the_game_accepts_judged_answers_and_limits_calls(self):
+        stats, t = self.stats, 1_000_000.0
+        game.start_round(JUDGE_PACK, 'player-0001', 0, stats, now=t)
+        with patch.object(judge, 'enabled', return_value=True), \
+             patch.object(judge, 'call', side_effect=[OSError('down')] * judge.PER_ROUND):
+            for n in range(judge.PER_ROUND + 2):
+                result = game.answer(JUDGE_PACK, 'player-0001', 0, f'guess {n}', stats_dir=stats, now=t + 5)
+                self.assertEqual(result['status'], 'miss')
+        game.start_round(JUDGE_PACK, 'player-0002', 0, stats, now=t)
+        with patch.object(judge, 'enabled', return_value=True), \
+             patch.object(judge, 'call', return_value=decision(tier=('JUNIOR', 0.9))):
+            result = game.answer(JUDGE_PACK, 'player-0002', 0, 'Café Spice', stats_dir=stats, now=t + 5)
+        self.assertEqual((result['status'], result['points'], result.get('judged')), ('hit', 60, True))
+
+    def test_the_owner_sees_rules_and_accepted_answers(self):
+        import ops
+        self.decide('Anna’s Taqueria', decision(tier=('SOPHOMORE', 0.82)))
+        self.decide('mcormik', decision(tier=('JUNIOR', 0.9), meant=('answer 1', 0.93)))
+        text = ops.preview_text(JUDGE_PACK, judged=judge.accepted(JUDGE_PACK, self.stats))
+        self.assertIn('WHAT COUNTS (the answer judge follows this): MIT dining halls and campus cafés.', text)
+        self.assertIn('typed “annas taqueria” → new answer “Anna’s Taqueria”, SOPHOMORE', text)   # kept as typed
+        self.assertIn('= listed answer “McCormick Hall dining” (a typo)', text)
+
+
 class GameTests(unittest.TestCase):
     """The server keeps the answers, times each round and builds the score."""
 
@@ -786,6 +903,22 @@ class SupplyTests(unittest.TestCase):
         ops.keep_supply(dt.date(2026, 12, 14), log=lambda m: None, src=object(), runway=runway, all_specs=lambda *a, **k: {},
                         propose=lambda n, log=None, src=None: 0, has_llm=True, state_path=self.state)
         self.assertEqual(len(self.mail), 1)                                 # at most one email per problem every 6 hours
+
+    def test_new_llm_questions_are_reviewed_before_the_runway_is_measured_again(self):
+        events, made = [], {'n': 0}
+        spec = lambda i: families.Spec(id=i, family='lore', category='', prompt=i, source_title='', source_url='', entries=[],
+                                       method='signal', scoring='', coverage='')
+        def all_specs(*a, **k):
+            made['n'] += 1
+            return {'lore': [spec(f'batch{made["n"]}')]}
+        runway = lambda first, days, src=None, specs=None, log=None: events.append(('runway', specs['lore'][0].id)) or (4, [])
+        review = lambda specs, log=None, max_requests=None: events.append(('review', [s.id for s in specs])) or len(specs)
+        with patch.object(ops.quality, 'review', side_effect=review), patch.object(ops.quality, 'resolve', return_value=0), \
+             patch.object(gen, 'load_history', return_value=[]):
+            ops.keep_supply(dt.date(2026, 12, 14), log=lambda m: None, src=object(), runway=runway, all_specs=all_specs,
+                            propose=lambda n, log=None, src=None: events.append(('propose',)) or 3, has_llm=True, state_path=self.state)
+        self.assertEqual(events[:5], [('review', ['batch1']), ('runway', 'batch1'), ('propose',),
+                                      ('review', ['batch2']), ('runway', 'batch2')])
 
     def test_a_full_supply_sends_nothing(self):
         runway = lambda first, days, src=None, specs=None, log=None: (11, [])
@@ -955,11 +1088,13 @@ class QuestionStyleTests(unittest.TestCase):
         E = lambda code, title: families.Entry(key=code, aliases=[f'{code} {title}', code, title], url='')
         classes = ([E(f'20.{n}', f'Tissue Engineering Biology {n}') for n in range(8)]
                    + [E(f'20.{n}', f'Tissues of Biological Systems {n}') for n in range(10, 18)]
-                   + [E(f'20.{n}', f'Something Else {n}') for n in range(20, 40)])
+                   + [E(f'20.{n}', f'Something Else {n}') for n in range(20, 60)])
         specs = families.title_word_specs('20', 'Biological Engineering', 'https://catalog.mit.edu/subjects/20/', classes)
-        self.assertEqual({s.prompt for s in specs}, {'Name a Course 20 (Biological Engineering) class with “Biology” in its title.',
-                                                     'Name a Course 20 (Biological Engineering) class with “Tissue” in its title.'})
-        # "Biological" and "Tissues" share a stem with "Biology" and "Tissue": no near-twin questions.
+        self.assertEqual({s.prompt for s in specs}, {
+            'Name a Course 20 (Biological Engineering) class with “Biology” or “Biological” in its title.',
+            'Name a Course 20 (Biological Engineering) class with “Tissue” in its title.'})     # "Tissues" contains "Tissue"
+        # "Biological" and "Tissues" share a stem with "Biology" and "Tissue": one question each, accepting both words.
+        self.assertEqual({len(s.entries) for s in specs}, {16})
         self.assertTrue(all(s.group == 'course-title' for s in specs))   # spread separately from other class questions
 
     def test_generic_name_words_are_rejected_but_class_keywords_are_fine(self):
@@ -1118,14 +1253,55 @@ class QualityGateTests(unittest.TestCase):
         import facts
         import propose_questions as pq
         good = dict(accessibility=9, correctness=5, entertainment=9, specificity=9, diversity=9)
-        self.review([dict(good, n=1, factual_error=True, disputed=['Answer 2', 'Answer 5']), dict(good, n=2), dict(good, n=3)])
+        # The reviewer names doubted answers by their number in the list it was shown: the most familiar come first.
+        self.review([dict(good, n=1, factual_error=True, disputed=[1, '[2]', 3]), dict(good, n=2), dict(good, n=3)])
         spec = self.spec('a', 'Name an MIT dorm.')
-        with patch.object(facts, 'evidence_for', return_value=('https://en.wikipedia.org/wiki/X', 'Some text.')), \
-             patch.object(pq, 'ask', return_value={'checks': [{'n': 1, 'verdict': 'supported', 'quote': 'yes'},
-                                                              {'n': 2, 'verdict': 'contradicted', 'quote': 'no'}]}):
+        self.assertEqual(json.loads(quality.CACHE.read_text())['a']['disputed'], ['k39', 'k38', 'k37'])
+        evidence = 'Answer 39 is a residence hall at MIT, home to about 300 students. It opened in 1950.'
+        with patch.object(facts, 'evidence_for', return_value=('https://en.wikipedia.org/wiki/X', evidence)), \
+             patch.object(pq, 'ask', return_value={'checks': [
+                 {'n': 1, 'verdict': 'supported', 'quote': 'Answer 39 is a residence hall at MIT…300 students.'},
+                 {'n': 2, 'verdict': 'contradicted', 'quote': 'no'},
+                 {'n': 3, 'verdict': 'supported', 'quote': 'Answer 37 is a dining hall on Vassar Street.'}]}):  # invented quote
             quality.resolve([spec], src=None, log=lambda m: None, key='key')
-        self.assertEqual(quality.removed(spec), {'k5'})                        # Answer 2 kept, Answer 5 removed
+        checks = json.loads(quality.CACHE.read_text())['a']['checks']
+        self.assertEqual(checks['k37']['verdict'], 'insufficient')                # a quote not in the evidence supports nothing
+        self.assertEqual(quality.removed(spec), {'k38', 'k37'})
         self.assertTrue(quality.verdict(spec))
+
+    def test_a_doubt_that_matches_no_answer_fails_the_question(self):
+        import facts
+        good = dict(accessibility=9, correctness=5, entertainment=9, specificity=9, diversity=9)
+        self.review([dict(good, n=1, factual_error=True, disputed=[1, 99]), dict(good, n=2), dict(good, n=3)])
+        self.assertEqual(json.loads(quality.CACHE.read_text())['a']['unmatched'], ['99'])
+        spec = self.spec('a', 'Name an MIT dorm.')
+        with patch.object(facts, 'evidence_for', return_value=('u', '')):
+            quality.resolve([spec], src=None, log=lambda m: None, key='key')
+        self.assertFalse(quality.verdict(spec))                                   # the doubt was never checked
+        # Older reviews named answers; a name that matches nothing is reported, not skipped.
+        checks, unmatched = facts.check(spec, ['k3', 'Answer 4', 'Shafi Goldwaser'], None, 'key', log=lambda m: None)
+        self.assertEqual((sorted(checks), unmatched), (['k3', 'k4'], ['Shafi Goldwaser']))
+
+    def test_the_evidence_budget_counts_only_questions_that_need_checking(self):
+        good = dict(accessibility=9, correctness=9, entertainment=9, specificity=9, diversity=9)
+        self.review([dict(good, n=1), dict(good, n=2), dict(good, n=3, factual_error=True, correctness=5, disputed=[2])])
+        calls = []
+        def budget():
+            calls.append(1)
+            return len(calls) <= 1
+        import facts
+        with patch.object(facts, 'check', return_value=({}, [])) as check:
+            done = quality.resolve([self.spec('a', 'Name an MIT dorm.'), self.spec('b', 'Name a hack on Kresge Oval.'),
+                                    self.spec('c', 'Name a former frat.')], src=None, log=lambda m: None, key='key', budget=budget)
+        self.assertEqual((done, len(calls), check.call_count), (1, 1, 1))     # two clean questions did not use it up
+
+    def test_review_score_decides_difficulty_and_order(self):
+        good = dict(accessibility=9, correctness=9, entertainment=9, specificity=9, diversity=9)
+        self.review([dict(good, n=1), dict(good, n=2, accessibility=5), dict(good, n=3, entertainment=4)])
+        a, b, c = self.spec('a', 'Name an MIT dorm.'), self.spec('b', 'Name a hack on Kresge Oval.'), self.spec('c', 'Name a former frat.')
+        self.assertEqual([quality.depth(s) for s in (a, b, c)], ['everyday', 'deep', 'everyday'])
+        self.assertGreater(quality.rank(a), quality.rank(c))
+        self.assertIsNone(quality.depth(self.spec('a', 'Name a dorm.')))         # not reviewed: the corpus decides
 
     def test_reviews_are_cached_and_editors_can_overrule(self):
         good = dict(accessibility=9, correctness=9, entertainment=9, specificity=9, diversity=9)

@@ -21,6 +21,7 @@ data/packs-retired/
 data/proposals/
 data/drafts/
 data/drafts-v2/
+data/judge/
 
 # Rebuildable caches
 data/cache/

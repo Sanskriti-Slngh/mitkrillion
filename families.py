@@ -1026,6 +1026,11 @@ TITLE_WORDS_SKIP = {'introduction', 'intro', 'seminar', 'seminars', 'special', '
                     'part', 'methods', 'applications', 'analysis', 'systems', 'science', 'engineering', 'theory', 'workshop'}
 
 
+def _singular(word):
+    """cities -> city, tissues -> tissue, class stays class."""
+    return word[:-3] + 'y' if word.endswith('ies') else word[:-1] if word.endswith('s') and not word.endswith('ss') else word
+
+
 def title_word_specs(course, name, url, classes, min_answers=8, max_share=0.4):
     """"Name a Course 20 class with "Biology" in its title": one per distinctive word that at least
     min_answers class titles share (but not most of the course, where it would say nothing)."""
@@ -1035,22 +1040,26 @@ def title_word_specs(course, name, url, classes, min_answers=8, max_share=0.4):
         for word in set(re.findall(r"[A-Za-z][A-Za-z'-]+", title)):
             if word.lower() not in TITLE_WORDS_SKIP and len(word) >= 4:
                 by_word[word.capitalize()].append(e)
-    # One word per stem: "Environment" and "Environmental" would be the same question twice.
-    best = {}
-    for word, entries in by_word.items():
-        stem = word.lower()[:6]
-        if stem not in best or (-len(entries), len(word)) < (-len(by_word[best[stem]]), len(best[stem])):
-            best[stem] = word
+    # One question per stem: "Environment" and "Environmental", or "City" and "Cities", would be the same question
+    # twice. The question accepts every word of the stem; its id keeps the most common word, as before.
+    stems = collections.defaultdict(list)
+    for word in by_word:
+        stems[_singular(word.lower())[:6]].append(word)
     specs = []
-    for word, entries in sorted((w, by_word[w]) for w in best.values()):
+    for words in sorted(stems.values()):
+        main = min(words, key=lambda w: (-len(by_word[w]), len(w)))
+        entries = list({e.key: e for w in sorted(words) for e in by_word[w]}.values())
+        shown = sorted({w for w in words if not any(o != w and w.lower().startswith(o.lower()) for o in words)}, key=len)
+        said = ' or '.join(f'“{w}”' for w in shown)
+        word = main
         if min_answers <= len(entries) <= max_share * len(classes):
             specs.append(Spec(id=f'course:{course}:title:{word.lower()}', family='academics', category=f'COURSE {course}',
-                              prompt=f'Name a Course {course} ({name}) class with “{word}” in its title.',
+                              prompt=f'Name a Course {course} ({name}) class with {said} in its title.',
                               source_title=f'MIT catalog: Course {course} subjects', source_url=url, entries=list(entries),
                               method='signal', group='course-title',
                               scoring='Classes that many other classes require (so most students take them) score least; '
                                       'then undergraduate before graduate. Player answers refine this over time.',
-                              coverage=f'Every Course {course} subject in this year’s catalog whose title includes “{word}”.'))
+                              coverage=f'Every Course {course} subject in this year’s catalog whose title includes {said}.'))
     return specs
 
 
@@ -1384,7 +1393,7 @@ def build_question(spec, src, day, stats=None, extra_aliases=None, min_plays=25)
         if e.detail:
             meta['detail'] = e.detail
         answers.append([e.aliases, p, meta])
-    return {'id': spec.id, 'family': spec.family, 'depth': spec.depth, 'category': spec.category, 'prompt': spec.prompt, 'answers': answers,
+    return {'id': spec.id, 'family': spec.family, 'group': spec.group, 'depth': spec.depth, 'category': spec.category, 'prompt': spec.prompt, 'answers': answers,
             'source': {'title': spec.source_title, 'url': spec.source_url}, 'coverage': spec.coverage,
             'scoring': spec.scoring + brass_note}
 

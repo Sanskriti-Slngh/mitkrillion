@@ -17,6 +17,7 @@ import unicodedata
 from pathlib import Path
 
 import answer_stats
+import judge
 
 ROUND_SECONDS = 25
 PREVIEW_SECONDS = 3       # "get ready": the prompt shows 3 seconds before the clock starts
@@ -187,13 +188,29 @@ def start_round(pack, player_id, index, stats_dir=None, now=None):
         return _view(pack, game, now)
 
 
-def answer(pack, player_id, index, text, name=None, timed_out=False, stats_dir=None, now=None):
+def answer(pack, player_id, index, text, name=None, timed_out=False, stats_dir=None, now=None, src=None):
     """Check one typed answer for the current round.
     Returns {"status": "hit" | "miss" | "timeout", ...} plus the game view; on the last round the score
-    joins today's leaderboard."""
+    joins today's leaderboard. An answer not on the list goes to the judge (judge.py), outside the lock."""
     _check_player(player_id)
     now = now or time.time()
     text = str(text or '')[:MAX_TEXT].strip()
+    judged = None
+    if text and not timed_out and judge.enabled():
+        with LOCK:
+            game = _load(pack, stats_dir).get(pack['id'], {}).get(player_id) or {}
+            current = game.get('round') or {}
+            ask = (current.get('index') == index and len(game.get('rounds', [])) == index and index < len(pack['questions'])
+                   and match(pack['questions'][index], text) is None and len(text) >= 3)
+            if ask:
+                data = _load(pack, stats_dir)
+                current = data[pack['id']][player_id]['round']
+                ask = current.get('judged', 0) < judge.PER_ROUND
+                if ask:
+                    current['judged'] = current.get('judged', 0) + 1
+                    _save(pack, data, stats_dir)
+        if ask:
+            judged = judge.decide(pack, index, text, src=src, stats_dir=stats_dir)
     with LOCK:
         data = _load(pack, stats_dir)
         game = data.get(pack['id'], {}).get(player_id)
@@ -209,6 +226,8 @@ def answer(pack, player_id, index, text, name=None, timed_out=False, stats_dir=N
             return dict(_view(pack, game, now), status='timeout' if index < len(game['rounds']) else 'stale')
         question = pack['questions'][index]
         row = None if timed_out else match(question, text)
+        if row is None and judged and judged.get('row'):
+            row = judged['row']
         if row is None and not timed_out and text:
             game['misses'] = game.get('misses', 0) + 1
             if game['misses'] > MAX_MISSES_PER_ROUND:
@@ -218,7 +237,8 @@ def answer(pack, player_id, index, text, name=None, timed_out=False, stats_dir=N
             return dict(_view(pack, game, now), status='miss', suggestion=suggest(question, text))
         if row is None and not timed_out and not text:
             raise GameError('Type an answer first.', 400)
-        game['rounds'].append({'answer': text if row else '', 'points': row[1] if row else 0, 'timedOut': row is None})
+        game['rounds'].append({'answer': text if row else '', 'points': row[1] if row else 0, 'timedOut': row is None,
+                               **({'judged': judged['kind']} if row and judged and judged.get('row') is row else {})})
         game['round'], game['misses'] = None, 0
         answer_stats.record(pack, index, 'result', answer=row[0][0] if row else None, stats_dir=stats_dir)
         view = _view(pack, game, now)
@@ -226,7 +246,7 @@ def answer(pack, player_id, index, text, name=None, timed_out=False, stats_dir=N
         if view['finished']:
             answer_stats.record_score(pack, [r['points'] for r in game['rounds']], stats_dir, player_id=player_id, name=name)
         return dict(view, status='hit' if row else 'timeout', points=row[1] if row else 0,
-                    matched=row[0][0] if row else None)
+                    matched=row[0][0] if row else None, **({'judged': True} if row and judged and judged.get('row') is row else {}))
 
 
 def finished(pack, player_id, stats_dir=None):

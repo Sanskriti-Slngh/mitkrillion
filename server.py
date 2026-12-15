@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 import answer_stats
 import community
 import game
+import judge
 import mailer
 import ratelimit
 import profiles
@@ -72,6 +73,17 @@ def today():
     return dt.datetime.now(ZoneInfo('America/New_York')).date()
 
 
+_JUDGE_SRC = []
+
+
+def judge_sources():
+    """Cached web sources for the answer judge's evidence (the question's source page)."""
+    if not _JUDGE_SRC:
+        from sources import Sources
+        _JUDGE_SRC.append(Sources())
+    return _JUDGE_SRC[0]
+
+
 def game_action(body, action, day=None, stats_dir=None, allow=lambda rule: True):
     """/api/round/start and /api/round/answer: the server times each round and checks each answer.
     Returns (status, json)."""
@@ -95,7 +107,7 @@ def game_action(body, action, day=None, stats_dir=None, allow=lambda rule: True)
         if not allow('answer'):
             return 429, {'ok': False, 'message': 'Slow down a little, then try again.'}
         return 200, dict(game.answer(pack, player, index, data.get('text'), name=data.get('name'),
-                                     timed_out=data.get('timedOut') is True, stats_dir=stats_dir), ok=True)
+                                     timed_out=data.get('timedOut') is True, stats_dir=stats_dir, src=judge_sources()), ok=True)
     except game.GameError as exc:
         return exc.status, {'ok': False, 'message': str(exc)}
     except (ValueError, TypeError, KeyError, AttributeError):
@@ -374,4 +386,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     print(f'MIT Krillion: http://{args.host}:{args.port}', flush=True)
     threading.Thread(target=prepare_ahead, daemon=True).start()
+    if judge.enabled():
+        judge.load_corpus_in_background()
+        print(f'Answer judge: Liquid {judge.model()} for answers not on the lists', flush=True)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()

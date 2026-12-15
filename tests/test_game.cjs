@@ -85,7 +85,9 @@ function createHarness(named = true, finished = null) {
     },
     localStorage: {getItem: k => storage[k], setItem: (k,v) => { storage[k] = v; }},
     setInterval: fn => { const id = ++nextTimer; intervals.set(id, fn); return id; },
-    clearInterval: id => intervals.delete(id), navigator: {clipboard: {writeText: async () => {}}},
+    clearInterval: id => intervals.delete(id),
+    setTimeout: () => 0, clearTimeout: () => {},   // the "Checking that answer…" note: the fake server answers at once
+    navigator: {clipboard: {writeText: async () => {}}},
     location: {href: 'http://localhost/'}, window: {prompt() {}}
   };
   return { element, storage, ctx, posts, game, requests, advance(ms) { now += ms; for (const fn of [...intervals.values()]) fn(); } };

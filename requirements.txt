@@ -1,0 +1,2 @@
+# Optional: English spelling fixes for typed answers (judge.py). Everything else is the standard library.
+pyspellchecker>=0.9

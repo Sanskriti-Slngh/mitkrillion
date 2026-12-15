@@ -136,8 +136,10 @@
     busy = true;
     const say = text => { const line = document.getElementById('answerMessage'); if (line) line.textContent = text; };
     let reply = null;
+    const slow = timedOut ? null : setTimeout(() => say('Checking that answer…'), 500);   // answers not on our lists are checked against sources
     try { reply = await (await fetch('/api/round/answer', post({ index: state.results.length, text: answer.trim().slice(0, 100), timedOut, name: player.name }))).json(); }
     catch { /* below */ }
+    clearTimeout(slow);
     busy = false;
     if (!reply) { say(timedOut ? 'Can’t reach the game server. Retrying…' : 'Can’t reach the game server. Submit again.'); return; }
     if (!reply.ok) { say(reply.message || 'Something went wrong. Try again.'); return; }
@@ -146,7 +148,7 @@
       if (reply.suggestion) {
         input.value = reply.suggestion;
         say(`Did you mean “${reply.suggestion}”? Submit again to confirm, or edit.`);
-      } else { say('Not in our list — try another answer.'); input.select(); }
+      } else { say('We couldn’t confirm that answer. Try another one.'); input.select(); }
       return;
     }
     clearInterval(ticker);

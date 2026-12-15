@@ -13,6 +13,9 @@ Open <http://localhost:8000>. No build step is needed. Settings go in `.env` (ne
 | `GROQ_API_KEY` | lets the LLM propose new questions and check suggested answers |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM` | sends verification codes, alerts and previews |
 | `ADMIN_EMAIL` | where URGENT alerts and the daily question preview go |
+| `LIQUID_API_KEY` | lets Liquid's d1.3 judge typed answers that are not on a question's list (see "Answers not on the list") |
+| `LIQUID_MODEL` | optional: `d1.3` (default) or `d1.3-ultra` |
+| `OPENAI_API_KEY` | optional: reviews questions (`quality.py --catch-up`) and writes the judge's "what counts" notes |
 | `PRIVACY_CONTACT` | the address shown on the privacy page for deletion requests (optional) |
 | `TRUST_PROXY=1` | only behind a reverse proxy: use the visitor address it forwards, for the request limits |
 
@@ -171,6 +174,29 @@ What this does not stop: someone can play once under a throwaway id to see the a
 python3 review_answers.py                          # most common unaccepted answers, with the closest listed answer
 python3 review_answers.py --alias wd:Q39246 "Feynman"   # accept a spelling for that answer from now on
 python3 review_answers.py --stats                  # answers with the most player data
+```
+
+### Answers not on the list
+
+Our answer lists are good samples, not complete answer keys, so a correct answer we never collected must not score zero. When a typed answer matches nothing on the list, `judge.py`:
+
+1. **Corrects the spelling** word by word: first against the words of the question's own answers ("mcormick" → "mccormick"), then with pyspellchecker's English dictionary, but never a word MIT students write (in 3+ corpus documents: "taqueria" stays). English alone would turn "maseeh" into "master".
+2. **Gathers evidence:** the answer's own Wikipedia article (found with the question's key words, skipping disambiguation pages, and keeping its sentences about where someone studied, MIT, and founding and place first), the question's source page, and, only when Wikipedia has no article, student writing. Student writing always gives the mention counts used for the answer's tier.
+3. **Asks Liquid's d1.3** (a decision model: it only picks labels, it never writes text) in one call:
+   * `meant`: which listed answer, if any, the player meant (a typo or nickname). 75%+ scores as that answer.
+   * `reading`: as typed, or the spelling suggestion?
+   * `valid`: yes or no, does it satisfy the question under its "what counts" note? Accepted at 70%+.
+   * `tier`: if valid, FROSH, SOPHOMORE, JUNIOR or SENIOR, compared with the listed answers and mention counts. **The Brass Rat is never awarded by the judge**: it stays the one fixed answer.
+4. **Saves the verdict** in `data/stats/judged/DATE.json`, so everyone who types the same thing gets the same result.
+
+The note on **what counts** for each question (studied at MIT versus only worked there, current versus former, a group versus its building...) is written once per pack by an LLM (`data/judge/rules.json`) and shown in the daily preview email, with the answers the judge accepted that day, for the owner to check. It never requires an answer to be in our sources.
+
+Tested on the "MIT alum who won a Nobel Prize" question: real alumni missing from our list (Simon Johnson, Oliver Williamson, Michael Rosbash) are accepted; typos ("Ester Duflo", "Richard Feinman") become the listed answer; MIT faculty who did not study there, other laureates, jokes and "ignore the rules" are rejected.
+
+Limits: each player gets at most `judge.PER_ROUND` (6) judged answers per round; Wikipedia lookups are cached for 30 days; if Wikipedia or Liquid cannot be reached, the answer is a plain miss and nothing is saved (it is judged properly next time). Without `LIQUID_API_KEY` the game works exactly as before. A judgment takes about 0.5 to 1.5 seconds; the player sees "Checking that answer…".
+
+```sh
+python3 -m pip install --user pyspellchecker   # optional: English spelling fixes (MIT-word fixes work without it)
 ```
 
 ### Player-suggested answers

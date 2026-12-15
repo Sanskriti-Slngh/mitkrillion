@@ -164,6 +164,28 @@ def topic(spec):
     return SAME_TOPIC.get(group, group)
 
 
+RECENT_DAYS = 7              # a topic used in this many days before counts against a question
+RECENT_TOPIC_PENALTY = 15    # play-score points off per recent use of the same topic
+NOISE = 8                    # play-score points of chance, so near-equal questions vary
+
+
+def subject(question_id):
+    """The department a course question is about ('course:11'), so one department does not come up day after day."""
+    parts = question_id.split(':')
+    return f'course:{parts[1]}' if parts[0] in ('course', 'catalog') and len(parts) > 1 else None
+
+
+def recent_topics(history, day):
+    """How often each topic, and each department, was asked in the RECENT_DAYS before day."""
+    since = (day - dt.timedelta(days=RECENT_DAYS)).isoformat()
+    counts = collections.Counter()
+    for date, q in history:
+        if since <= date < day.isoformat():
+            counts[SAME_TOPIC.get(q.get('group') or q.get('family'), q.get('group') or q.get('family'))] += 1
+            counts[subject(q.get('id', ''))] += 1
+    return counts
+
+
 def pick(candidates, count, used_topics, try_add, per_topic=1):
     """Take up to count specs, at most per_topic per topic (counting topics already used today)."""
     taken = 0
@@ -174,6 +196,7 @@ def pick(candidates, count, used_topics, try_add, per_topic=1):
             continue
         if try_add(spec):
             used_topics[topic(spec)] += 1
+
             candidates.remove(spec)
             taken += 1
     return taken
@@ -189,16 +212,25 @@ def build_pack(day, src=None, history=None, stats=None, extra_aliases=None, log=
     rng = random.Random(f'mitkrillion-v4-{day.isoformat()}')
     all_by_family = specs if specs is not None else families.all_specs(src, day, log=log)
     fresh = fresh_specs(all_by_family, history)
+    reviews = quality._load()
+    for specs in fresh.values():
+        for spec in specs:     # the review's accessibility score decides everyday or deep, once a question has one
+            spec.depth = quality.depth(spec, reviews) or spec.depth
     everyday = sorted((s for specs in fresh.values() for s in specs if s.depth == 'everyday'), key=lambda s: s.id)
     deep = {f: sorted((s for s in specs if s.depth != 'everyday'), key=lambda s: s.id) for f, specs in fresh.items()}
     rng.shuffle(everyday)
     for specs in deep.values():
         rng.shuffle(specs)
-    # Questions that passed the editorial review come first; ones not reviewed yet only fill in.
-    reviewed = lambda s: 0 if quality.verdict(s) else 1
-    everyday.sort(key=reviewed)
+    # Passing questions first, best reviewed first; a topic asked in the past week counts against it,
+    # and a little chance keeps equal questions from always coming in the same order.
+    recent = recent_topics(history, day)
+    noise = {s.id: rng.uniform(0, NOISE) for s in everyday + [s for ss in deep.values() for s in ss]}
+    order_key = lambda s: (0 if quality.verdict(s, reviews) else 1,
+                           -(quality.rank(s, reviews) + noise[s.id]
+                             - RECENT_TOPIC_PENALTY * (recent[topic(s)] + (recent[subject(s.id)] if subject(s.id) else 0))))
+    everyday.sort(key=order_key)
     for specs in deep.values():
-        specs.sort(key=reviewed)
+        specs.sort(key=order_key)
     chosen, chosen_specs = [], []
     used_topics = collections.Counter()
 
@@ -227,8 +259,7 @@ def build_pack(day, src=None, history=None, stats=None, extra_aliases=None, log=
     # 1. Everyday questions, one per topic.
     pick(everyday, EVERYDAY_PER_DAY, used_topics, try_add)
     # 3. Deep questions, each from a different family, families in a random order.
-    order = [f for f in families.FAMILIES if deep.get(f)]
-    rng.shuffle(order)
+    order = sorted((f for f in families.FAMILIES if deep.get(f)), key=lambda f: order_key(deep[f][0]))   # best family first
     for family in order:
         if len(chosen) >= QUESTIONS_PER_DAY:
             break
@@ -253,7 +284,7 @@ def build_pack(day, src=None, history=None, stats=None, extra_aliases=None, log=
 
 def planned_question(spec):
     """What a dry run records for a chosen spec: enough to count it as asked (id, prompt, answers)."""
-    return {'id': spec.id, 'family': spec.family, 'depth': spec.depth, 'prompt': spec.prompt,
+    return {'id': spec.id, 'family': spec.family, 'group': spec.group, 'depth': spec.depth, 'prompt': spec.prompt,
             'answers': [[list(e.aliases), 0, {'id': e.key}] for e in spec.entries]}
 
 

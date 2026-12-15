@@ -32,7 +32,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parent
 CACHE = ROOT / 'data' / 'cache'
-USER_AGENT = 'MITKrillion/3.0 (independent campus trivia game)'
+# Wikimedia asks automated clients to name a contact (https://meta.wikimedia.org/wiki/User-Agent_policy).
+USER_AGENT = 'MITKrillion/3.0 (independent campus trivia game; https://github.com/Sanskriti-Slngh/mitkrillion)'
 MIT = 'Q49108'
 
 HOUR = 3600

@@ -38,6 +38,7 @@ MIN_SCORE = 80        # the full weighted total, shown for reference
 MIN_PLAY = 60         # what decides: the total without correctness (see verdict)
 BROKEN = 2            # correctness at or below this, with a factual error: the answer list is broken
 SHOWN_ANSWERS = 30
+EVERYDAY_ACCESSIBILITY = 7   # review accessibility (0-10) at which a question counts as everyday
 LOCK = threading.Lock()
 
 EDITOR = ('You are the editor of MIT Krillion, a daily trivia game for MIT students: each question is a prompt like '
@@ -80,8 +81,20 @@ def play(scores):
     return round(sum(weights[k] * max(0, min(10, float(scores.get(k, 0)))) / 10 for k in weights) / sum(weights.values()) * 100)
 
 
+# Bump when the review or the evidence check changes in a way that should make old verdicts expire.
+CHECKER_VERSION = 2
+
+
 def answers_hash(spec):
-    """Fingerprint of a question's answer list: a review of other answers does not count."""
+    """Fingerprint of what was reviewed: every answer with its accepted spellings, and the checker's version.
+    A review of other answers, other spellings or an older checker does not count."""
+    import hashlib
+    lines = [f'checker {CHECKER_VERSION}'] + sorted(e.key + '=' + '|'.join(sorted(e.aliases)) for e in spec.entries)
+    return hashlib.sha256('\n'.join(lines).encode()).hexdigest()[:16]
+
+
+def old_answers_hash(spec):
+    """The fingerprint before CHECKER_VERSION 2 (answer ids only): for migrating stored reviews."""
     import hashlib
     return hashlib.sha256('\n'.join(sorted(e.key for e in spec.entries)).encode()).hexdigest()[:16]
 
@@ -105,6 +118,8 @@ def verdict(spec, data=None):
     if row.get('factual_error'):
         if not row.get('resolved'):
             return None if row.get('disputed') else False   # waits for the evidence check; nothing named to check: no
+        if row.get('unmatched') and not spec.id.startswith(OFFICIAL_LISTS):
+            return False      # a doubted answer could not be found in the list, so it was never checked
         if len(spec.entries) - len(_removed(spec.id, row)) < 7:
             return False
     return True
@@ -145,16 +160,36 @@ def note(question_id, prompt):
 
 
 def sample(spec, rng):
-    """The answers to show: the best known and a random spread of the rest, at most SHOWN_ANSWERS."""
+    """The answers to show: the best known and a random spread of the rest, at most SHOWN_ANSWERS entries."""
     entries = sorted(spec.entries, key=lambda e: -(e.familiarity or 0))
     head = entries[:SHOWN_ANSWERS // 2]
     rest = entries[SHOWN_ANSWERS // 2:]
-    return [e.aliases[0][:70] for e in head + rng.sample(rest, min(len(rest), SHOWN_ANSWERS - len(head)))]
+    return head + rng.sample(rest, min(len(rest), SHOWN_ANSWERS - len(head)))
+
+
+def _current(spec, row):
+    return bool(row) and row.get('prompt') == spec.prompt and row.get('answers') == answers_hash(spec) and 'scores' in row
+
+
+def depth(spec, data=None):
+    """'everyday' or 'deep' from the review's accessibility score, or None if not reviewed.
+    Everyday: an ordinary student could name an answer in 25 seconds (accessibility >= EVERYDAY_ACCESSIBILITY)."""
+    row = (data if data is not None else _load()).get(spec.id)
+    if not _current(spec, row):
+        return None
+    everyday = float(row['scores'].get('accessibility', 0)) >= EVERYDAY_ACCESSIBILITY and spec.family != 'news'
+    return 'everyday' if everyday else 'deep'
+
+
+def rank(spec, data=None):
+    """How good a game question the review found it (the play score, 0-100), or 0 if not reviewed."""
+    row = (data if data is not None else _load()).get(spec.id)
+    return play(row['scores']) if _current(spec, row) else 0
 
 
 def reviewed(spec, data):
     row = data.get(spec.id) or {}
-    return 'override' in row or (row.get('prompt') == spec.prompt and row.get('answers') == answers_hash(spec) and 'scores' in row)
+    return 'override' in row or _current(spec, row)
 
 
 def review(specs, log=print, batch=5, max_requests=None, key=None, provider='groq', budget=None):
@@ -173,14 +208,16 @@ def review(specs, log=print, batch=5, max_requests=None, key=None, provider='gro
         if max_requests is not None and requests >= max_requests or budget and not budget():
             break
         part = todo[start:start + batch]
-        listing = '\n\n'.join(f'{n}. "{s.prompt}" ({len(s.entries)} answers)\nAnswers include: ' + '; '.join(sample(s, rng))
-                              for n, s in enumerate(part, 1))
+        shown = [sample(s, rng) for s in part]
+        listing = '\n\n'.join(f'{n}. "{s.prompt}" ({len(s.entries)} answers)\nAnswers include: '
+                                + '; '.join(f'[{i}] {e.aliases[0][:70]}' for i, e in enumerate(entries, 1))
+                                for n, (s, entries) in enumerate(zip(part, shown), 1))
         try:
             reply = pq.ask([{'role': 'system', 'content': EDITOR},
                             {'role': 'user', 'content': f'{RUBRIC}\n\nQuestions:\n{listing}\n\nJSON: {{"reviews": [{{"n": 1, '
                                                         '"accessibility": 0-10, "correctness": 0-10, "entertainment": 0-10, '
                                                         '"specificity": 0-10, "diversity": 0-10, "factual_error": false, '
-                                                        '"disputed": ["each listed answer you doubt, exactly as written"], '
+                                                        '"disputed": [numbers in brackets of the answers you doubt], '
                                                         '"reason": "short"}}]}}'}], key, provider=provider)
         except OSError as exc:
             log(f'Quality review stopped: {exc}')
@@ -189,14 +226,22 @@ def review(specs, log=print, batch=5, max_requests=None, key=None, provider='gro
         rows = {r.get('n'): r for r in (reply.get('reviews', []) if isinstance(reply, dict) else []) if isinstance(r, dict)}
         with LOCK:
             data = _load()
-            for n, spec in enumerate(part, 1):
+            for n, (spec, entries) in enumerate(zip(part, shown), 1):
                 row = rows.get(n)
                 if not row:
                     continue
+                disputed, unmatched = [], []
+                for d in (row.get('disputed') or [])[:20]:
+                    text = str(d).strip().strip('[]').strip()
+                    i = int(float(text)) if text.replace('.', '', 1).isdigit() else None
+                    if i is not None and 1 <= i <= len(entries):
+                        disputed.append(entries[i - 1].key)
+                    else:
+                        unmatched.append(str(d)[:80])
                 scores = {k: row.get(k, 0) for k in WEIGHTS}
                 data[spec.id] = {'prompt': spec.prompt, 'answers': answers_hash(spec), 'scores': scores, 'total': total(scores),
                                  'factual_error': row.get('factual_error') is True, 'reason': str(row.get('reason', ''))[:200],
-                                 'disputed': [str(a) for a in (row.get('disputed') or [])][:20],
+                                 'disputed': disputed, 'unmatched': unmatched,
                                  'reviewed': dt.date.today().isoformat()}
                 done += 1
             _save(data)
@@ -214,20 +259,21 @@ def resolve(specs, src, log=print, key=None, provider='groq', budget=None):
         return 0
     done = 0
     for spec in specs:
-        if budget and not budget():
-            break
         with LOCK:
             row = _load().get(spec.id) or {}
         if not (row.get('factual_error') and row.get('disputed') and not row.get('resolved') and reviewed(spec, {spec.id: row})):
             continue
+        if budget and not budget():   # counted only for questions that actually need a check
+            break
         try:
-            checks = facts.check(spec, row['disputed'], src, key, provider=provider, log=log)
+            checks, unmatched = facts.check(spec, row['disputed'], src, key, provider=provider, log=log)
         except OSError as exc:
             log(f'Evidence check stopped: {exc}')
             break
         with LOCK:
             data = _load()
-            data[spec.id].update(checks=checks, removed=[k for k, c in checks.items() if c['verdict'] != 'supported'], resolved=True)
+            data[spec.id].update(checks=checks, removed=[k for k, c in checks.items() if c['verdict'] != 'supported'], resolved=True,
+                                 unmatched=data[spec.id].get('unmatched', []) + unmatched)
             _save(data)
         done += 1
     return done

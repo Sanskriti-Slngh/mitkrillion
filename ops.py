@@ -25,9 +25,11 @@ from zoneinfo import ZoneInfo
 import families
 import generate_daily as gen
 import mailer
+import judge
 import quality
 
 SUPPLY_DAYS = 11
+EVIDENCE_CHECKS_PER_DAY = 5   # questions whose doubted answers are checked against evidence each day
 QUALITY_REQUESTS_PER_DAY = 10   # about 50 questions a day get their editorial review ahead of time
 TOP_UP_ROUNDS = 2        # LLM rounds per day when the supply is short (about 32 requests each; Groq's free tier allows 100 a day)
 POOLS_PER_ROUND = 8
@@ -88,8 +90,19 @@ def tier(points):
     return next((name for floor, name in TIER_NAMES if points >= floor), 'NONE')
 
 
-def preview_text(pack, supply=None):
-    """Tomorrow's questions, every answer by tier, for the owner to check."""
+def write_rules(pack, log):
+    """The answer judge's "what counts" note per question (judge.py); quietly skipped without an LLM."""
+    if pack.get('kind') == 'starter':
+        return
+    try:
+        judge.write_rules(pack, log=log)
+    except Exception as exc:  # noqa: BLE001 - the judge then uses the source's own coverage note
+        log(f'Answer rules not written: {exc}')
+
+
+def preview_text(pack, supply=None, judged=()):
+    """Tomorrow's questions, every answer by tier, for the owner to check; then the answers the judge
+    accepted today."""
     day = dt.date.fromisoformat(pack['date'])
     lines = [f"MIT Krillion questions for {day.strftime('%A %B %d, %Y')} (pack {pack['id']}, {pack.get('kind', 'mit-sourced')})", '']
     if pack.get('kind') == 'starter':
@@ -99,6 +112,9 @@ def preview_text(pack, supply=None):
         doubt = quality.note(q.get('id', ''), q['prompt'])
         if doubt:
             lines.append(f'   CHECK: the quality review doubts some answers: {doubt}')
+        rule = judge.what_counts(q)
+        if rule:
+            lines.append(f'   WHAT COUNTS (the answer judge follows this): {rule}')
         lines.append(f"   {q.get('category', '')} · {q.get('depth', 'deep')} · {len(q['answers'])} answers"
                      + (f" · source: {q['source'].get('url', '')}" if isinstance(q.get('source'), dict) else ''))
         for floor, name in TIER_NAMES:
@@ -106,6 +122,13 @@ def preview_text(pack, supply=None):
             if names:
                 shown = ', '.join(names[:25]) + (f' … and {len(names) - 25} more' if len(names) > 25 else '')
                 lines.append(f'   {name} ({floor}): {shown}')
+        lines.append('')
+    if judged:
+        lines += ['Answers the judge accepted today that were not on the lists (check them):']
+        for prompt, typed, verdict in judged:
+            to = (f"= listed answer “{verdict.get('listedName')}” (a typo)" if verdict['kind'] == 'listed'
+                  else f"new answer “{verdict.get('name')}”, {verdict.get('tier')}")
+            lines.append(f'  {prompt}  typed “{typed}” → {to}')
         lines.append('')
     if supply:
         lines += [f"Question supply: {supply['days']} of {SUPPLY_DAYS} days ready (checked {supply['checked']}).", '']
@@ -130,15 +153,23 @@ def keep_supply(today, log=print, src=None, propose=None, runway=None, all_specs
     first = today + dt.timedelta(days=1)
     quiet = lambda message: None
     specs = all_specs(src, first, log=quiet)
-    if has_llm and review_quality:
-        # Score part of the unreviewed backlog each day, so planning knows which questions pass the editorial bar.
+    reviews, checks = [QUALITY_REQUESTS_PER_DAY], [EVIDENCE_CHECKS_PER_DAY]   # today's allowance, shared by every pass
+
+    def check_backlog(specs):
+        """Review and fact-check waiting questions within today's allowance, so the runway can count them."""
+        if not (has_llm and review_quality):
+            return
         fresh = [s for ss in gen.fresh_specs(specs, gen.load_history(first)).values() for s in ss]
-        quality.review(fresh, log=log, max_requests=QUALITY_REQUESTS_PER_DAY)
-        checked = [0]
-        def few():   # evidence checks for up to 5 questions a day
-            checked[0] += 1
-            return checked[0] <= 5
-        quality.resolve(fresh, src, log=log, budget=few)
+        if reviews[0] > 0:
+            reviewed = quality.review(fresh, log=log, max_requests=reviews[0])
+            reviews[0] -= -(-reviewed // 5)        # 5 questions per request
+        def allowed():
+            checks[0] -= 1
+            return checks[0] >= 0
+        quality.resolve(fresh, src, log=log, budget=allowed)
+        checks[0] = max(checks[0], 0)
+
+    check_backlog(specs)
     good, notes = runway(first, SUPPLY_DAYS, src=src, specs=specs, log=quiet)
     tried = []
     while good < SUPPLY_DAYS and has_llm and len(tried) < TOP_UP_ROUNDS:
@@ -149,7 +180,9 @@ def keep_supply(today, log=print, src=None, propose=None, runway=None, all_specs
             tried.append(f'LLM round {len(tried) + 1} failed: {exc}')
             break
         tried.append(f'LLM round {len(tried) + 1}: {added} new questions approved')
-        good, notes = runway(first, SUPPLY_DAYS, src=src, specs=all_specs(src, first, log=quiet), log=quiet)
+        specs = all_specs(src, first, log=quiet)
+        check_backlog(specs)       # new questions count only once reviewed: review them before measuring again
+        good, notes = runway(first, SUPPLY_DAYS, src=src, specs=specs, log=quiet)
         if not added:
             break
     state = load_state(state_path)
@@ -177,9 +210,10 @@ def run(now, get_pack, log=print, state_path=None, build=None, write=None, suppl
     today, tomorrow = now.date(), now.date() + dt.timedelta(days=1)
     say = lambda what: alert(*what, log=log, state_path=state_path)
 
-    # 1. Today's pack.
+    # 1. Today's pack (and the judge's "what counts" rules for it).
     try:
         pack = get_pack(today)
+        write_rules(pack, log)
         if pack.get('kind') == 'starter':
             say((f'starter-{today}', 'Today’s questions fell back to the starter bank',
                  pack.get('reason', '') + '\nThe web-sourced pack could not be built. Check the server log.',
@@ -229,7 +263,13 @@ def run(now, get_pack, log=print, state_path=None, build=None, write=None, suppl
         tries = state.get('previewTries', {}).get(tomorrow.isoformat(), 0)
         if target.exists() and state.get('preview') != tomorrow.isoformat() and tries < 3:
             pack = json.loads(target.read_text(encoding='utf-8'))
-            sent = notify(f'MIT Krillion questions for {tomorrow.strftime("%a %b %d")}', preview_text(pack, state.get('supply')), log)
+            write_rules(pack, log)
+            try:
+                judged_today = judge.accepted(get_pack(today))
+            except Exception:  # noqa: BLE001 - the preview goes out anyway
+                judged_today = []
+            sent = notify(f'MIT Krillion questions for {tomorrow.strftime("%a %b %d")}',
+                          preview_text(pack, state.get('supply'), judged_today), log)
             state['previewTries'] = {tomorrow.isoformat(): tries + 1}   # gives up after 3 failed tries
             if sent:
                 state['preview'] = tomorrow.isoformat()
