@@ -21,6 +21,14 @@ import quality
 _TEST_DIR = tempfile.TemporaryDirectory()
 patch.object(propose_questions, 'api_key', return_value=None).start()
 patch.object(quality, 'CACHE', Path(_TEST_DIR.name) / 'quality.json').start()
+
+class _Reviewed:
+    """Pack building in tests: every question has passed editorial review (the gate itself is tested in QualityGateTests)."""
+    verdict = staticmethod(lambda spec, data=None: True)
+    passes = staticmethod(lambda spec, ask=True, log=print: True)
+
+
+patch.object(gen, 'quality', _Reviewed).start()
 import ops
 import ratelimit
 import server
@@ -1043,7 +1051,7 @@ class ReviewFixTests(unittest.TestCase):
             def club_filters(self):
                 return {}, {'77': 'FSILG'}
             def clubs(self, group_type=None):
-                return 'u', [('MIT Lambda Chi Alpha', 0, '')]
+                return 'u', [('6788999', 'MIT Lambda Chi Alpha', 'FSILG')]   # Engage groups are (id, name, type)
         with patch.object(families, 'GREEK_QUESTIONS', [('greek:fraternities', ['Active'], 'Name a frat at MIT.'),
                                                         ('greek:inactive', ['Inactive'], 'Name a former one.')]):
             active = lambda name: families.active_greek(families.Entry(key='x', aliases=[name], url=''), sections, Src())
@@ -1072,6 +1080,16 @@ class QualityGateTests(unittest.TestCase):
                             self.spec('c', 'Name a former frat.')], log=lambda m: None, key='key')
         return asked
 
+    def test_catalog_answers_are_never_removed_and_editor_can_restore(self):
+        specs = [self.spec(i, 'Name something.') for i in ('campus:food', 'course:15:professors', 'catalog:1:Hydrodynamics')]
+        quality.CACHE.write_text(json.dumps({s.id: {'prompt': s.prompt, 'answers': quality.answers_hash(s), 'removed': ['k1', 'k2']}
+                                             for s in specs}))
+        self.assertEqual([quality.removed(s) for s in specs], [{'k1', 'k2'}, set(), set()])   # MIT's catalog is its own evidence
+        quality.restore('campus:food', 'k1')
+        self.assertEqual(quality.removed(specs[0]), {'k2'})
+        with self.assertRaises(SystemExit):
+            quality.restore('campus:food', 'k9')
+
     def test_weights_and_the_bar(self):
         self.assertEqual(quality.total({k: 10 for k in quality.WEIGHTS}), 100)
         self.assertEqual(quality.total({'accessibility': 8, 'correctness': 8, 'entertainment': 8, 'specificity': 8, 'diversity': 8}), 80)
@@ -1081,13 +1099,33 @@ class QualityGateTests(unittest.TestCase):
         self.assertEqual([quality.verdict(self.spec(i, p)) for i, p in [('a', 'Name an MIT dorm.'), ('b', 'Name a hack on Kresge Oval.'),
                                                                          ('c', 'Name a former frat.')]], [True, False, False])
         self.assertIsNone(quality.verdict(self.spec('a', 'Name an MIT dorm or house.')))   # new wording: review again
-        # The model's facts are unreliable: a factual doubt alone (correctness 6) does not block; it goes to the editor.
-        self.review([])
+        # A factual doubt waits for the evidence check; then the question passes if 7 answers remain.
         data = json.loads(quality.CACHE.read_text())
-        data['a'].update(factual_error=True, scores=dict(good, correctness=6))
+        data['a'].update(factual_error=True, scores=dict(good, correctness=6), disputed=['Answer 3'])
         quality.CACHE.write_text(json.dumps(data))
-        self.assertTrue(quality.verdict(self.spec('a', 'Name an MIT dorm.')))
+        dorm = self.spec('a', 'Name an MIT dorm.')
+        self.assertIsNone(quality.verdict(dorm))
+        data['a'].update(resolved=True, removed=['k3'])
+        quality.CACHE.write_text(json.dumps(data))
+        self.assertTrue(quality.verdict(dorm))
+        self.assertEqual(quality.removed(dorm), {'k3'})
+        data['a'].update(removed=[f'k{n}' for n in range(34)])               # only 6 left
+        quality.CACHE.write_text(json.dumps(data))
+        self.assertFalse(quality.verdict(dorm))
         self.assertEqual(quality.play(good), 90)
+
+    def test_disputed_answers_are_judged_from_evidence(self):
+        import facts
+        import propose_questions as pq
+        good = dict(accessibility=9, correctness=5, entertainment=9, specificity=9, diversity=9)
+        self.review([dict(good, n=1, factual_error=True, disputed=['Answer 2', 'Answer 5']), dict(good, n=2), dict(good, n=3)])
+        spec = self.spec('a', 'Name an MIT dorm.')
+        with patch.object(facts, 'evidence_for', return_value=('https://en.wikipedia.org/wiki/X', 'Some text.')), \
+             patch.object(pq, 'ask', return_value={'checks': [{'n': 1, 'verdict': 'supported', 'quote': 'yes'},
+                                                              {'n': 2, 'verdict': 'contradicted', 'quote': 'no'}]}):
+            quality.resolve([spec], src=None, log=lambda m: None, key='key')
+        self.assertEqual(quality.removed(spec), {'k5'})                        # Answer 2 kept, Answer 5 removed
+        self.assertTrue(quality.verdict(spec))
 
     def test_reviews_are_cached_and_editors_can_overrule(self):
         good = dict(accessibility=9, correctness=9, entertainment=9, specificity=9, diversity=9)
@@ -1099,5 +1137,31 @@ class QualityGateTests(unittest.TestCase):
         quality.overrule('a', False)
         self.assertFalse(quality.verdict(self.spec('a', 'Name an MIT dorm.')))
 
-    def test_without_an_llm_nothing_is_blocked(self):
-        self.assertTrue(quality.passes(self.spec('z', 'Name anything.'), log=lambda m: None))
+    def test_without_a_review_nothing_is_published(self):
+        self.assertFalse(quality.passes(self.spec('z', 'Name anything.'), log=lambda m: None))   # fails closed
+
+    def test_a_review_of_other_answers_does_not_count(self):
+        good = dict(accessibility=9, correctness=9, entertainment=9, specificity=9, diversity=9)
+        self.review([dict(good, n=1), dict(good, n=2), dict(good, n=3)])
+        changed = self.spec('a', 'Name an MIT dorm.')
+        changed.entries = changed.entries[:-1]
+        self.assertIsNone(quality.verdict(changed))
+
+
+class BrassRatPolicyTests(unittest.TestCase):
+    def build(self, familiarity):
+        entries = [families.Entry(key=f'k{n}', aliases=[f'Answer {n}'], url='https://web.mit.edu/x', signal=40 - n, familiarity=familiarity(n))
+                   for n in range(20)]
+        spec = families.Spec(id='t:x', family='lore', category='X', prompt='Name a thing.', source_title='T', source_url='https://web.mit.edu/x',
+                             entries=entries, method='signal', scoring='Scores.', coverage='All.')
+        return families.build_question(spec, FakeSources(), dt.date(2026, 12, 16), {}, {})
+
+    def test_the_brass_rat_note_says_what_it_is(self):
+        known = self.build(lambda n: 30 - n)                                  # rare answers still known by a few
+        self.assertIn('rarest answer that at least a few people actually know', known['scoring'])
+        once = self.build(lambda n: 1 if n < 12 else 0)                        # rare answers mentioned only once
+        self.assertIn('mentioned at least once', once['scoring'])
+        brass = next(a for a in once['answers'] if a[1] == 100)[0][0]
+        self.assertLess(int(brass.split()[-1]), 12)                            # one that students have mentioned
+        unknown = self.build(lambda n: 0)
+        self.assertIn('simply the rarest answer on the list', unknown['scoring'])

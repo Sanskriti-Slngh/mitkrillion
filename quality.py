@@ -20,6 +20,7 @@ questions not yet reviewed are allowed, so the game never stalls. An editor can 
     python3 quality.py --show              # every review, lowest play score first
     python3 quality.py --allow SPEC_ID     # publish it anyway
     python3 quality.py --block SPEC_ID     # never publish it
+    python3 quality.py --catch-up --budget 8   # one-off: review and fact-check everything with OpenAI
 """
 from __future__ import annotations
 
@@ -79,21 +80,62 @@ def play(scores):
     return round(sum(weights[k] * max(0, min(10, float(scores.get(k, 0)))) / 10 for k in weights) / sum(weights.values()) * 100)
 
 
+def answers_hash(spec):
+    """Fingerprint of a question's answer list: a review of other answers does not count."""
+    import hashlib
+    return hashlib.sha256('\n'.join(sorted(e.key for e in spec.entries)).encode()).hexdigest()[:16]
+
+
 def verdict(spec, data=None):
     """True (publish), False (never), or None (not reviewed yet). A review of an older wording does not count.
 
-    The model judges well whether a question is fun and answerable, but its facts are unreliable (it has
-    called Richard Feynman a non-alumnus and missed recent Nobel prizes). So play quality decides; a factual
-    flag only blocks a question whose answers it rates almost entirely wrong, and otherwise goes to the
-    editor in the daily preview email. Facts are checked against the sources instead."""
+    Two separate checks must both pass. Editorial: the play score (fun, answerable, MIT-specific, varied).
+    Factual: the review's memory is not evidence (it has called Richard Feynman a non-alumnus), so the answers
+    it disputes are checked against retrieved text (facts.py); unsupported ones are removed, and the question
+    publishes only once that check is done and at least 7 answers remain."""
     row = (data if data is not None else _load()).get(spec.id)
     if row and 'override' in row:   # an editor's call stands, whatever the wording
         return bool(row['override'])
-    if not row or row.get('prompt') != spec.prompt:
+    if not row or row.get('prompt') != spec.prompt or row.get('answers') != answers_hash(spec):
         return None
     scores = row.get('scores', {})
     broken = row.get('factual_error') and float(scores.get('correctness', 10)) <= BROKEN
-    return play(scores) >= MIN_PLAY and not broken
+    if play(scores) < MIN_PLAY or broken:
+        return False
+    if row.get('factual_error'):
+        if not row.get('resolved'):
+            return None if row.get('disputed') else False   # waits for the evidence check; nothing named to check: no
+        if len(spec.entries) - len(_removed(spec.id, row)) < 7:
+            return False
+    return True
+
+
+# Questions whose answers come from MIT's own catalog: that listing is the evidence, so the check never removes them.
+OFFICIAL_LISTS = ('catalog:', 'course:')
+
+
+def _removed(spec_id, row):
+    """The answers to drop: what the evidence check could not support, minus any restored by hand."""
+    if spec_id.startswith(OFFICIAL_LISTS):
+        return set()
+    return set(row.get('removed', [])) - set(row.get('restored', []))
+
+
+def removed(spec):
+    """Answer keys the evidence check removed from this question."""
+    row = _load().get(spec.id) or {}
+    return _removed(spec.id, row) if row.get('prompt') == spec.prompt and row.get('answers') == answers_hash(spec) else set()
+
+
+def restore(spec_id, answer_key):
+    """Put back an answer the evidence check removed (the editor knows better)."""
+    with LOCK:
+        data = _load()
+        row = data.get(spec_id) or {}
+        if answer_key not in row.get('removed', []):
+            raise SystemExit(f'{answer_key!r} was not removed from {spec_id}; removed: {row.get("removed", [])}')
+        row.setdefault('restored', []).append(answer_key)
+        _save(data)
 
 
 def note(question_id, prompt):
@@ -110,20 +152,25 @@ def sample(spec, rng):
     return [e.aliases[0][:70] for e in head + rng.sample(rest, min(len(rest), SHOWN_ANSWERS - len(head)))]
 
 
-def review(specs, log=print, batch=5, max_requests=None, key=None):
-    """Review the specs without a current verdict, `batch` per LLM request. Returns how many were reviewed.
-    Stops quietly when the LLM is unavailable (no key, or Groq's daily limit)."""
+def reviewed(spec, data):
+    row = data.get(spec.id) or {}
+    return 'override' in row or (row.get('prompt') == spec.prompt and row.get('answers') == answers_hash(spec) and 'scores' in row)
+
+
+def review(specs, log=print, batch=5, max_requests=None, key=None, provider='groq', budget=None):
+    """Review the specs not yet reviewed, `batch` per LLM request. Returns how many were reviewed.
+    Stops quietly when the LLM is unavailable (no key, or the daily limit) or budget() says stop."""
     import propose_questions as pq
-    key = key or pq.api_key()
+    key = key or pq.api_key(provider)
     if not key:
         return 0
     with LOCK:
         data = _load()
-    todo = [s for s in specs if verdict(s, data) is None and 'override' not in data.get(s.id, {})]
+    todo = [s for s in specs if not reviewed(s, data)]
     rng = random.Random(0)
     done = requests = 0
     for start in range(0, len(todo), batch):
-        if max_requests is not None and requests >= max_requests:
+        if max_requests is not None and requests >= max_requests or budget and not budget():
             break
         part = todo[start:start + batch]
         listing = '\n\n'.join(f'{n}. "{s.prompt}" ({len(s.entries)} answers)\nAnswers include: ' + '; '.join(sample(s, rng))
@@ -133,7 +180,8 @@ def review(specs, log=print, batch=5, max_requests=None, key=None):
                             {'role': 'user', 'content': f'{RUBRIC}\n\nQuestions:\n{listing}\n\nJSON: {{"reviews": [{{"n": 1, '
                                                         '"accessibility": 0-10, "correctness": 0-10, "entertainment": 0-10, '
                                                         '"specificity": 0-10, "diversity": 0-10, "factual_error": false, '
-                                                        '"reason": "short"}}]}}'}], key)
+                                                        '"disputed": ["each listed answer you doubt, exactly as written"], '
+                                                        '"reason": "short"}}]}}'}], key, provider=provider)
         except OSError as exc:
             log(f'Quality review stopped: {exc}')
             break
@@ -146,8 +194,9 @@ def review(specs, log=print, batch=5, max_requests=None, key=None):
                 if not row:
                     continue
                 scores = {k: row.get(k, 0) for k in WEIGHTS}
-                data[spec.id] = {'prompt': spec.prompt, 'scores': scores, 'total': total(scores),
+                data[spec.id] = {'prompt': spec.prompt, 'answers': answers_hash(spec), 'scores': scores, 'total': total(scores),
                                  'factual_error': row.get('factual_error') is True, 'reason': str(row.get('reason', ''))[:200],
+                                 'disputed': [str(a) for a in (row.get('disputed') or [])][:20],
                                  'reviewed': dt.date.today().isoformat()}
                 done += 1
             _save(data)
@@ -156,13 +205,42 @@ def review(specs, log=print, batch=5, max_requests=None, key=None):
     return done
 
 
+def resolve(specs, src, log=print, key=None, provider='groq', budget=None):
+    """Check the disputed answers of reviewed questions against evidence (facts.py). Returns how many questions."""
+    import facts
+    import propose_questions as pq
+    key = key or pq.api_key(provider)
+    if not key:
+        return 0
+    done = 0
+    for spec in specs:
+        if budget and not budget():
+            break
+        with LOCK:
+            row = _load().get(spec.id) or {}
+        if not (row.get('factual_error') and row.get('disputed') and not row.get('resolved') and reviewed(spec, {spec.id: row})):
+            continue
+        try:
+            checks = facts.check(spec, row['disputed'], src, key, provider=provider, log=log)
+        except OSError as exc:
+            log(f'Evidence check stopped: {exc}')
+            break
+        with LOCK:
+            data = _load()
+            data[spec.id].update(checks=checks, removed=[k for k, c in checks.items() if c['verdict'] != 'supported'], resolved=True)
+            _save(data)
+        done += 1
+    return done
+
+
 def passes(spec, ask=True, log=print):
-    """May this question be published? Reviews it first when it has no verdict and ask is True."""
+    """May this question be published? Reviews it first when it has no verdict and ask is True. Fails closed:
+    a question without a current verdict (no LLM, or the day's limit reached) is not published."""
     v = verdict(spec)
     if v is None and ask:
         review([spec], log=log, batch=1)
         v = verdict(spec)
-    return True if v is None else v
+    return v is True
 
 
 def overrule(spec_id, allow):
@@ -175,14 +253,57 @@ def overrule(spec_id, allow):
         _save(data)
 
 
+# Dollars per million tokens (input, output), for the spending cap. Unknown models are assumed expensive.
+PRICES = {'gpt-4.1-mini': (0.40, 1.60), 'gpt-4.1-nano': (0.10, 0.40), 'gpt-4.1': (2.00, 8.00), 'gpt-4o-mini': (0.15, 0.60),
+          'gpt-4o': (2.50, 10.00), 'gpt-5-mini': (0.25, 2.00), 'gpt-5-nano': (0.05, 0.40)}
+
+
+def spent(model):
+    import propose_questions as pq
+    price_in, price_out = PRICES.get(model, (5.00, 20.00))
+    return (pq.USAGE['prompt_tokens'] * price_in + pq.USAGE['completion_tokens'] * price_out) / 1e6
+
+
+def catch_up(provider='openai', budget_dollars=8.0, log=print):
+    """One-off: review every waiting question, then check disputed answers against evidence, within a budget."""
+    import datetime as dt
+    import families
+    import generate_daily as gen
+    import propose_questions as pq
+    from sources import Sources
+    if not pq.api_key(provider):
+        raise SystemExit(f'No {pq.PROVIDERS[provider]["key"]} in .env')
+    model = pq.model_for(provider)
+    within = lambda: spent(model) < budget_dollars * 0.97
+    src = Sources()
+    first = dt.datetime.now(dt.timezone.utc).date() + dt.timedelta(days=1)
+    specs = families.all_specs(src, first, log=lambda m: None)
+    fresh = [s for ss in gen.fresh_specs(specs, gen.load_history(first)).values() for s in ss]
+    log(f'{len(fresh)} never-asked questions; reviewing with {provider} ({model}), budget ${budget_dollars:.2f}')
+    review(fresh, log=log, batch=5, provider=provider, budget=within)
+    log(f'Reviews done: about ${spent(model):.2f} so far ({pq.USAGE["calls"]} calls)')
+    resolve(fresh, src, log=log, provider=provider, budget=within)
+    data = _load()
+    verdicts = [verdict(s, data) for s in fresh]
+    log(f'Done: about ${spent(model):.2f} spent in {pq.USAGE["calls"]} calls. Of {len(fresh)} questions: '
+        f'{verdicts.count(True)} pass, {verdicts.count(False)} fail, {verdicts.count(None)} still waiting.')
+    return verdicts
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--show', action='store_true')
+    group.add_argument('--catch-up', action='store_true', help='review and fact-check every waiting question once')
+    parser.add_argument('--provider', default='openai', choices=['openai', 'groq'])
+    parser.add_argument('--budget', type=float, default=8.0, help='stop at about this many dollars (OpenAI)')
     group.add_argument('--allow', metavar='SPEC_ID')
     group.add_argument('--block', metavar='SPEC_ID')
+    group.add_argument('--restore', nargs=2, metavar=('SPEC_ID', 'ANSWER_KEY'), help='undo one evidence-check removal')
     args = parser.parse_args()
-    if args.show:
+    if args.catch_up:
+        catch_up(args.provider, args.budget)
+    elif args.show:
         for spec_id, row in sorted(_load().items(), key=lambda kv: play(kv[1].get('scores', {})) if kv[1].get('scores') else 0):
             scores = row.get('scores', {})
             broken = row.get('factual_error') and float(scores.get('correctness', 10)) <= BROKEN
@@ -190,6 +311,9 @@ def main():
                 ('pass' if scores and play(scores) >= MIN_PLAY and not broken else 'FAIL')
             flag = ' [facts?]' if row.get('factual_error') else ''
             print(f"{play(scores) if scores else '-':>4} {mark:<5} {row.get('prompt') or spec_id}{flag}  ({row.get('reason', '')})")
+    elif args.restore:
+        restore(*args.restore)
+        print('Restored.')
     else:
         overrule(args.allow or args.block, bool(args.allow))
         print('Saved.')

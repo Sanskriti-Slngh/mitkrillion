@@ -389,7 +389,7 @@ def club_specs(src, day):
             specs.append(Spec(id=f'clubs:type:{key}', family='clubs', category='CLUBS & STUDENT LIFE', prompt=prompt,
                               source_title=f'MIT Engage: {tname}', source_url=url,
                               entries=[_club_entry(g, n, url) for g, n, _ in groups
-                                       if not (key == 'fsilg' and UMBRELLA.search(g))], method='pageviews',
+                                       if not (key == 'fsilg' and UMBRELLA.search(n))], method='pageviews',
                               scoring=CLUB_SCORING, coverage='Answers follow MIT Engage’s current directory, which changes as groups register.',
                               depth=depth, group='greek' if key == 'fsilg' else 'clubs'))
     return specs
@@ -460,7 +460,7 @@ def active_greek_names(sections, src):
         _, types = src.club_filters()
         fsilg = next((tid for tid, name in types.items() if name.upper() == 'FSILG'), None)
         if fsilg:
-            names |= {normalize(g[0]) for g in src.clubs(group_type=fsilg)[1]}
+            names |= {normalize(name) for _, name, _ in src.clubs(group_type=fsilg)[1]}   # groups are (id, name, type)
     except (OSError, ValueError, KeyError, AttributeError):
         pass
     return names
@@ -481,10 +481,57 @@ def active_greek(entry, sections, src):
     return any(a in active or any(f' {a} ' in f' {n} ' for n in active) for a in aliases)
 
 
+OFFICIAL_GREEK = [  # (spec id, directory sections, prompt)
+    ('greek:fraternities', ('Fraternities',), 'Name a frat at MIT.'),
+    ('greek:sororities', ('Sororities',), 'Name a sorority at MIT.'),
+    ('greek:dormant', ('Dormant/Closed Organizations',), 'Name an MIT frat or sorority that has closed or gone dormant.'),
+]
+
+
+def official_greek_aliases(name, wiki_aliases):
+    """Spellings for a directory name: "Phi Gamma Delta (Fiji)" -> Phi Gamma Delta, Fiji; "Alpha Kappa Alpha Sorority, Inc"
+    -> Alpha Kappa Alpha; three Greek words -> their initials (SAE, DKE); plus Wikipedia's spellings of the same group."""
+    base = re.sub(r'\s*\([^)]*\)', '', name)
+    base = re.sub(r'(?i),?\s*inc\.?$', '', base).strip()
+    short = re.sub(r'(?i)\s+(sorority|fraternity|society|social fellowship)$', '', base).strip()
+    aliases = [name, base, short] + re.findall(r'\(([^)]+)\)', name)
+    words = normalize(short).split()
+    if len(words) == 3 and all(w in GREEK_NAMES for w in words):
+        aliases.append(''.join(w[0] for w in words).upper())
+    aliases += wiki_aliases.get(normalize(short), [])
+    return list(dict.fromkeys(a for a in aliases if a))
+
+
 def greek_specs(src, day):
     sections = src.greek_sections()
     specs = []
-    for spec_id, headings, prompt in GREEK_QUESTIONS:
+    try:
+        directory = src.fsilg_directory()
+    except (OSError, ValueError, AttributeError):
+        directory = {}
+    if directory.get('Fraternities'):
+        # MIT's own directory says what is active and what is dormant today; Wikipedia only adds spellings.
+        wiki_aliases = {}
+        for _, headings, _ in GREEK_QUESTIONS:
+            for heading in headings:
+                for line in sections.get(heading, '').splitlines():
+                    parsed = parse_greek_line(line) if line.startswith('*') else None
+                    if parsed:
+                        for a in parsed[2]:
+                            wiki_aliases.setdefault(normalize(parsed[0]), []).append(a)
+        for spec_id, names, prompt in OFFICIAL_GREEK:
+            entries = [Entry(key='greek:' + normalize(re.sub(r'\s*\([^)]*\)', '', n)), aliases=official_greek_aliases(n, wiki_aliases),
+                             url=src.FSILG, detail=label) for section in names for n, label in directory.get(section, [])]
+            if len(entries) >= 7:
+                specs.append(Spec(id=spec_id, family='clubs', category='GREEK LIFE', prompt=prompt,
+                                  source_title='MIT Division of Student Life: FSILG directory', source_url=src.FSILG,
+                                  entries=entries, method='pageviews', scoring=GREEK_SCORING,
+                                  coverage='Answers follow MIT Student Life’s current FSILG directory.',
+                                  depth='everyday' if spec_id != 'greek:dormant' else 'deep', group='greek'))
+        questions = [q for q in GREEK_QUESTIONS if q[0] == 'greek:honor']   # honor societies still come from Wikipedia
+    else:
+        questions = GREEK_QUESTIONS
+    for spec_id, headings, prompt in questions:
         entries = []
         for heading in headings:
             for line in sections.get(heading, '').splitlines():
@@ -514,12 +561,8 @@ BANK_FAMILY = {'WEST CAMPUS': 'lore', 'CENTRAL CAMPUS': 'lore', 'TECHX AND SIPB'
 
 # Wikipedia categories turned into questions: (category, family, spec id, prompt).
 WIKI_CATEGORIES = [
-    ('Massachusetts Institute of Technology student life', 'lore', 'wiki:student-life',
-     'Name a piece of MIT student life.'),
     ('Massachusetts Institute of Technology buildings and structures', 'lore', 'wiki:buildings',
      'Name an MIT building or landmark.'),
-    ('History of the Massachusetts Institute of Technology', 'lore', 'wiki:history',
-     'Name something from MIT history.'),
     ('Massachusetts Institute of Technology mass media', 'lore', 'wiki:media',
      'Name an MIT publication or media outlet.'),
     ('Massachusetts Institute of Technology software', 'academics', 'wiki:software',
@@ -1240,7 +1283,10 @@ def _names_match(name, title):
 
 def build_question(spec, src, day, stats=None, extra_aliases=None, min_plays=25):
     stats = stats or {}
-    entries = [dataclasses.replace(e, aliases=list(e.aliases) + list((extra_aliases or {}).get(e.key, []))) for e in spec.entries]
+    import quality
+    unsupported = quality.removed(spec)   # answers the evidence check could not support
+    entries = [dataclasses.replace(e, aliases=list(e.aliases) + list((extra_aliases or {}).get(e.key, [])))
+               for e in spec.entries if e.key not in unsupported]
     views = {}
     method_note = spec.method
     if spec.method == 'pageviews':
@@ -1320,6 +1366,14 @@ def build_question(spec, src, day, stats=None, extra_aliases=None, min_plays=25)
             return observed[e.key] >= BRASS_MIN_RATE
         return e.familiarity is None or e.familiarity >= BRASS_MIN_POSTS
     gems = [e for e in deep_cuts if known_by_some(e)]
+    brass_note = ' The Brass Rat is the rarest answer that at least a few people actually know, not simply the most obscure one.'
+    if not gems:
+        # Nothing rare is known by a few: the rarest answer that anyone mentions at all, and the note says so.
+        gems = [e for e in deep_cuts if e.key not in observed and (e.familiarity or 0) >= 1]
+        brass_note = (' No answer here is both rare and known by several students, so the Brass Rat is the rarest answer '
+                      'that students have mentioned at least once.' if gems else
+                      ' No rare answer here is mentioned in student writing yet, so the Brass Rat is simply the rarest answer '
+                      'on the list; player answers will refine it.')
     if gems and gems[-1] is not entries[-1]:
         entries.remove(gems[-1])
         entries.append(gems[-1])
@@ -1332,8 +1386,7 @@ def build_question(spec, src, day, stats=None, extra_aliases=None, min_plays=25)
         answers.append([e.aliases, p, meta])
     return {'id': spec.id, 'family': spec.family, 'depth': spec.depth, 'category': spec.category, 'prompt': spec.prompt, 'answers': answers,
             'source': {'title': spec.source_title, 'url': spec.source_url}, 'coverage': spec.coverage,
-            'scoring': spec.scoring + ' The Brass Rat is the rarest answer that at least a few people actually know, '
-                                      'not simply the most obscure one.'}
+            'scoring': spec.scoring + brass_note}
 
 
 def overlap(spec, past):

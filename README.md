@@ -71,27 +71,28 @@ python3 propose_questions.py --reject llm:2e5a8ec694   # withdraw a proposal (he
 
 The free Groq tier allows 8,000 tokens a minute, so each call shows the pool's 150 best-known answers and the script pauses between pools. Five everyday questions a day with no repeats needs about 35 new everyday questions a week. Sources that change on their own (MIT News each week, the catalog's instructors each term, new hacks and clubs) help, and the proposer does the rest.
 
-### Editorial quality gate
+### Editorial and factual checks
 
-A question can be correct and still be a poor game question, so before any question is published an LLM reviews it once (`quality.py`) and the verdict is cached in `data/proposals/quality.json`:
+A question is published only when two separate checks pass, and never without them (if no LLM is available, unreviewed questions wait; the 11-day supply counts only questions that passed).
 
-| Dimension | Weight | Asked |
-|---|---|---|
-| accessibility | 30 | Could an ordinary MIT student answer within 25 seconds? |
-| correctness | 25 | Do the listed answers all truly satisfy the question as worded? |
-| entertainment | 20 | Would students enjoy answering and comparing results? |
-| specificity | 15 | Does going to MIT give a real advantage? |
-| diversity | 10 | Are there enough genuinely distinct answers? |
+**Editorial (`quality.py`).** An LLM reviews each question once: accessibility (30), answer correctness (25), entertainment (20), MIT specificity (15) and answer diversity (10), each 0–10. What decides is the play score, the total without correctness: at least 60. A verdict holds only for the exact wording and answer list it reviewed; if either changes, the question is reviewed again.
 
-A question needs at least 80 out of 100 and no factual error. The LLM only judges; it never writes questions or answers. Pack building reviews a candidate the first time it comes up; the daily job also reviews about 50 of the waiting questions a day (10 requests), and the 11-day supply check counts only questions that have not failed. Without an LLM (no key, or Groq's daily limit), unreviewed questions are allowed, so the game never stalls. A changed wording is reviewed again.
+**Factual (`facts.py`).** The reviewer's memory is not evidence: it has called Richard Feynman, Kofi Annan and Buzz Aldrin non-alumni, and missed recent Nobel prizes. So when it doubts answers, it names them, and each one is checked against retrieved text (the answer's Wikipedia article or source page) by a model told to use only that text: supported, contradicted, or insufficient. Contradicted and insufficient answers are removed. With fewer than 7 left, the question is not published.
+
+Pack building reviews a candidate the first time it comes up; the daily job reviews about 50 waiting questions and fact-checks 5 a day with Groq. Verdicts, disputes, evidence quotes and removed answers are in `data/proposals/quality.json`.
 
 ```sh
-python3 quality.py --show            # every verdict, lowest score first, with the reason
-python3 quality.py --block SPEC_ID   # never publish it
-python3 quality.py --allow SPEC_ID   # publish it anyway
+python3 quality.py --show                    # every verdict, lowest play score first
+python3 quality.py --block SPEC_ID           # never publish it
+python3 quality.py --allow SPEC_ID           # publish it anyway
+python3 quality.py --catch-up --budget 8     # one-off: review and fact-check everything with OpenAI (OPENAI_API_KEY in .env)
 ```
 
-Checks against the sources themselves catch what a review can't: a Greek group listed as former is dropped if it is active today (on Wikipedia's active list or MIT Engage's FSILG directory), classes that share a title (2.14 and 2.140 meet together) are one answer that either number or the title names, and catalog instructor questions say "someone who teaches a Course 18 class", which is what the catalog shows, rather than "professor".
+The catch-up counts tokens from each response and stops at about the budget. Set `OPENAI_MODEL` to choose the model (default `gpt-4.1-mini`).
+
+**Checks against official sources.** Greek-life questions come from MIT Student Life's FSILG directory: its fraternity and sorority sections for "Name a frat/sorority at MIT", and its Dormant/Closed section for former groups (Wikipedia only adds spellings such as Greek letters). FSILG answers from MIT Engage leave out governing councils. Classes that share a title (2.14 and 2.140) are one answer. Catalog instructor questions say "someone who teaches a Course 18 class", which is what the catalog shows. People questions include only real people (Wikidata also says Tony Stark went to MIT). Vague categories ("a piece of MIT student life", "something from MIT history") are not questions.
+
+**The Brass Rat.** It is the rarest answer that at least a few students mention. When no rare answer is mentioned that often, it is the rarest answer mentioned at least once, and failing that the rarest on the list; the question's scoring note says which, so the definition is never stretched silently.
 
 ### Campus and Boston geography
 

@@ -206,7 +206,7 @@ def build_pack(day, src=None, history=None, stats=None, extra_aliases=None, log=
         if any(families.overlap(spec, families.fingerprints(s)) > MAX_OVERLAP_SAME_DAY for s in chosen_specs):
             return False
         if dry_run:
-            if quality.verdict(spec) is False:     # planning uses verdicts already made; it asks nothing
+            if quality.verdict(spec) is not True:  # planning counts only questions that passed review; it asks nothing
                 return False
             chosen.append(planned_question(spec))
             chosen_specs.append(spec)

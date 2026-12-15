@@ -410,6 +410,25 @@ class Sources:
         return cached[course]
 
     # ---- everyday campus lists (MIT's own pages) --------------------------
+    FSILG = 'https://studentlife.mit.edu/fsilg'
+
+    def fsilg_directory(self):
+        """MIT Student Life's official FSILG directory: {section: [(name, label)]}, sections such as
+        "Fraternities", "Sororities", "Independent Living Groups" and "Dormant/Closed Organizations".
+        Each item reads "Name – IFC" (the council or kind after the dash)."""
+        page = self.fetch(self.FSILG, 7 * DAY)
+        clean = lambda value: ' '.join(htmllib.unescape(re.sub(r'<[^>]+>', ' ', value)).split())
+        out = {}
+        for heading, body in re.findall(r'<h[23] class="acc__heading">.*?bg-underline">(.*?)</span>.*?<div class="acc__content">(.*?)</div>',
+                                        page, re.S):
+            items = []
+            for item in re.findall(r'<li>(.*?)</li>', body, re.S):
+                name, _, label = clean(item).partition(' – ')
+                if name:
+                    items.append((name.strip(), label.strip()))
+            out[clean(heading)] = items
+        return out
+
     PUBLIC_ART = 'https://listart.mit.edu/art-artists/public-art'
 
     def public_art(self, max_pages=12):

@@ -53,29 +53,57 @@ MAX_WAIT = 120       # a rate-limit wait longer than this means the daily cap: g
 MIN_ANSWERS = 7
 
 
-def api_key():
-    key = os.environ.get('GROQ_API_KEY')
+# Groq does the daily work. OpenAI (OPENAI_API_KEY in .env) is only used when asked for, for one-off catch-ups.
+PROVIDERS = {
+    'groq': {'api': API, 'key': 'GROQ_API_KEY', 'model_env': 'GROQ_MODEL', 'model': DEFAULT_MODEL},
+    'openai': {'api': 'https://api.openai.com/v1/chat/completions', 'key': 'OPENAI_API_KEY', 'model_env': 'OPENAI_MODEL',
+               'model': 'gpt-4.1-mini'},
+}
+USAGE = {'calls': 0, 'prompt_tokens': 0, 'completion_tokens': 0}   # this process's LLM usage, for spending caps
+
+
+def api_key(provider='groq'):
+    name = PROVIDERS[provider]['key']
+    key = os.environ.get(name)
     env = ROOT / '.env'
     if not key and env.exists():
         for line in env.read_text().splitlines():
-            if line.strip().startswith('GROQ_API_KEY='):
+            if line.strip().startswith(name + '='):
                 key = line.split('=', 1)[1].strip().strip('"\'')
     return key or None
 
 
-def ask(messages, key, model=None, attempts=4):
+def model_for(provider='groq'):
+    settings = PROVIDERS[provider]
+    import mailer
+    return mailer.env().get(settings['model_env']) or settings['model']
+
+
+def ask(messages, key, model=None, attempts=4, provider='groq'):
     """One chat call; returns the parsed JSON reply. Retries rate limits and malformed JSON."""
     use_format = True
+    model = model or model_for(provider)
+    reasoning = provider == 'groq' or model.startswith(('gpt-5', 'o1', 'o3', 'o4'))
     for attempt in range(attempts):
-        payload = {'model': model or os.environ.get('GROQ_MODEL', DEFAULT_MODEL), 'messages': messages, 'temperature': 0.6,
-                   'max_completion_tokens': 4000, 'reasoning_effort': 'low'}
+        payload = {'model': model, 'messages': messages, 'max_completion_tokens': 4000}
+        if reasoning:
+            payload['reasoning_effort'] = 'low'       # reasoning models take no temperature
+        else:
+            payload['temperature'] = 0.2
+        if provider == 'groq':
+            payload['temperature'] = 0.6
         if use_format:
             payload['response_format'] = {'type': 'json_object'}
-        request = urllib.request.Request(API, data=json.dumps(payload).encode(), headers={
+        request = urllib.request.Request(PROVIDERS[provider]['api'], data=json.dumps(payload).encode(), headers={
             'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json', 'User-Agent': 'MITKrillion/3.0'})
         try:
             with urllib.request.urlopen(request, timeout=180) as response:
-                content = json.load(response)['choices'][0]['message']['content'] or ''
+                body = json.load(response)
+            usage = body.get('usage') or {}
+            USAGE['calls'] += 1
+            USAGE['prompt_tokens'] += usage.get('prompt_tokens', 0)
+            USAGE['completion_tokens'] += usage.get('completion_tokens', 0)
+            content = body['choices'][0]['message']['content'] or ''
             match = re.search(r'\{.*\}', content, re.S)
             return json.loads(match.group(0) if match else content)
         except urllib.error.HTTPError as exc:

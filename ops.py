@@ -134,6 +134,11 @@ def keep_supply(today, log=print, src=None, propose=None, runway=None, all_specs
         # Score part of the unreviewed backlog each day, so planning knows which questions pass the editorial bar.
         fresh = [s for ss in gen.fresh_specs(specs, gen.load_history(first)).values() for s in ss]
         quality.review(fresh, log=log, max_requests=QUALITY_REQUESTS_PER_DAY)
+        checked = [0]
+        def few():   # evidence checks for up to 5 questions a day
+            checked[0] += 1
+            return checked[0] <= 5
+        quality.resolve(fresh, src, log=log, budget=few)
     good, notes = runway(first, SUPPLY_DAYS, src=src, specs=specs, log=quiet)
     tried = []
     while good < SUPPLY_DAYS and has_llm and len(tried) < TOP_UP_ROUNDS:

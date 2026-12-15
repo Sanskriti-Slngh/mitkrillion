@@ -200,6 +200,7 @@ def promote(day, pack=None, src=None, community_dir=None, log=print, check=fits)
     data = answer_stats._read_json(_path(day, community_dir), {}).get(pack['id'], {})
     answers = load_answers(community_dir)
     aliases = answer_stats._read_json(community_dir / 'aliases.json', {})
+    pending = answer_stats._read_json(community_dir / 'pending.json', {})
     promoted = []
     for index, rows in data.items():
         question = pack['questions'][int(index)]
@@ -221,13 +222,23 @@ def promote(day, pack=None, src=None, community_dir=None, log=print, check=fits)
             if verdict is False:
                 log(f'Not added (does not fit): “{text}” ({question["prompt"]})')
                 continue
+            found = evidence(text, src)
             row_out = {'key': 'community:' + normalize(text), 'text': text, 'aliases': [text], 'upvotes': up, 'downvotes': down,
-                       'date': day, 'prompt': question['prompt'], 'llm_fits': verdict, 'evidence': evidence(text, src)}
+                       'date': day, 'prompt': question['prompt'], 'llm_fits': verdict, 'evidence': found}
+            if verdict is not True or not (found.get('posts') or found.get('wikipedia')):
+                # Votes alone are not proof: without the LLM's yes and a mention in student writing or Wikipedia,
+                # an editor decides (data/community/pending.json; move a row to answers.json to accept it).
+                pending.setdefault(qid, [])
+                if not any(r['key'] == row_out['key'] for r in pending[qid]):
+                    pending[qid].append(row_out)
+                log(f'Held for an editor: “{text}” ({question["prompt"]})')
+                continue
             existing = answers.setdefault(qid, [])
             if not any(r['key'] == row_out['key'] for r in existing):
                 existing.append(row_out)
                 promoted.append({'question': qid, 'text': text, 'as': 'answer'})
                 log(f'Added: “{text}” to {question["prompt"]}')
+    answer_stats._write_json(community_dir / 'pending.json', pending)
     answer_stats._write_json(community_dir / 'answers.json', answers)
     answer_stats._write_json(community_dir / 'aliases.json', aliases)
     answer_stats._write_json(done_path, done + [f'{day}:{pack["id"]}'])
