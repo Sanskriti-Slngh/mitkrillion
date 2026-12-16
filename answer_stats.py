@@ -125,18 +125,18 @@ def record(pack, index, kind, answer=None, text='', stats_dir=None, judged=None,
 # check: MBTA lines, places), "cached" (a verdict decided earlier, often by the nightly pre-check), "local" (the
 # judge on our own evidence), "web" (the judge needed a web search), "liquid" (the previous judge), "unavailable"
 # (the judge failed), "not judged" (too short, or past the judge's limit for the round).
-NO_API = ('list', 'saved', 'exact', 'cached', 'junk', 'not judged')
+NO_API = ('list', 'saved', 'exact', 'cached', 'junk', 'underspecified', 'not judged')
 TARGETS = {'without_api': 0.90, 'web': 0.02, 'median_ms': 100, 'dollars': 0.50}
 
 
-def judge_event(pack, path, seconds, stats_dir=None, kind='ack'):
+def judge_event(pack, path, seconds, stats_dir=None, kind='ack', **stages):
     """Record one typed answer (kind "ack": how it was decided at submit time, "queued" if sent to a background check,
     and how long the reply took) or one background check (kind "verify": its path and how long it took)."""
     target = Path(stats_dir or STATS) / 'judge-metrics' / f"{pack['date']}.jsonl"
     with LOCK:
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open('a', encoding='utf-8') as f:
-            f.write(json.dumps({'kind': kind, 'path': path, 'ms': round(seconds * 1000)}) + '\n')
+            f.write(json.dumps(dict({'kind': kind, 'path': path, 'ms': round(seconds * 1000)}, **stages)) + '\n')
 
 
 def judge_metrics(day, stats_dir=None):

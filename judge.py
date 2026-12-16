@@ -494,6 +494,9 @@ def decide(pack, index, text, src=None, stats_dir=None, key=None):
         saved = _load_judged(pack, stats_dir).get(slot, {}).get(typed)
     if saved:
         return dict(saved, row=_row(question, saved), path='saved')
+    stopped = _preflight(question, text)          # before any request, whichever judge runs
+    if stopped:
+        return stopped
     started = time.time()
     corrected = spelling(question, text)
     import verifier
@@ -564,7 +567,8 @@ def _decide_with_verifier(pack, index, question, text, typed, corrected, slot, s
            'unavailable' if unavailable else 'web' if 'web' in basis else 'local')
     verdict = {'typed': str(text)[:100], 'corrected': corrected, 'seconds': round(time.time() - started, 2),
                'at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), 'model': verifier.model(),
-               'basis': result.get('basis'), 'sources': result.get('sources', [])[:4]}
+               'basis': result.get('basis'), 'sources': result.get('sources', [])[:4],
+               **({'timing': result['timing']} if result.get('timing') else {})}
     if result['overall'] == 'LISTED':
         verdict.update(kind='listed', listed=result['listed'])
     elif result['overall'] == 'VALID':
@@ -660,11 +664,26 @@ def _written(phrase):
     """True / False: whether student writing contains the phrase; None when there is no passage index to ask."""
     try:
         import retrieval
-        if not retrieval.keyword('mit', 1):
+        if time.time() - _INDEX['at'] > 60:                       # whether there is an index, asked once a minute
+            _INDEX.update(at=time.time(), ok=bool(retrieval.keyword('mit', 1)))
+        if not _INDEX['ok']:
             return None                                           # no index (or an empty one): no opinion
         return bool(retrieval.keyword(phrase, 1))
     except Exception:  # noqa: BLE001
         return None
+
+
+_INDEX = {'at': 0.0, 'ok': False}
+
+
+def _preflight(question, text):
+    """A "none" verdict when the local preflight stops the answer (preflight.py), else None."""
+    import preflight
+    outcome, note = preflight.classify(question, text)
+    if outcome == preflight.PLAUSIBLE:
+        return None
+    return {'kind': 'none', 'reason': note, 'row': None, 'path': 'junk' if outcome == preflight.JUNK else 'underspecified',
+            'preflight': outcome}
 
 
 def quick(pack, index, text, stats_dir=None):
@@ -674,8 +693,10 @@ def quick(pack, index, text, stats_dir=None):
     question = pack['questions'][index]
     typed = normalize(text)
     slot = f'{pack["id"]}:{index}'
-    if junk(text):                                 # clearly no answer: missed at once, never checked
-        return {'kind': 'none', 'reason': 'not an answer', 'row': None, 'path': 'junk'}
+    began = time.perf_counter()
+    stopped = _preflight(question, text)            # junk or underspecified: missed at once, never checked
+    if stopped:
+        return dict(stopped, preflight_ms=round((time.perf_counter() - began) * 1000))
     with LOCK:
         saved = _load_judged(pack, stats_dir).get(slot, {}).get(typed)
     if saved:

@@ -411,12 +411,14 @@ def answer(pack, player_id, index, text, name=None, timed_out=False, stats_dir=N
                                 matched=entry['answer'], judged=True)
             _save(pack, data, stats_dir)
             return dict(_view(pack, game, now), status='pending', suggestion=suggest(question, text))
-        if verdict:                            # judged wrong before: a miss, remembered for this round
+        if verdict and not verdict.get('preflight'):   # judged wrong before: a miss, remembered for this round
             game['round']['tries'].append({'text': text, 'at': now, 'state': 'rejected'})
         answer_stats.record(pack, index, 'miss', text=text, stats_dir=stats_dir)
-        answer_stats.judge_event(pack, verdict.get('path', 'saved') if verdict else 'not judged', _clock() - entered, stats_dir)
+        answer_stats.judge_event(pack, verdict.get('path', 'saved') if verdict else 'not judged', _clock() - entered, stats_dir,
+                                 **({'preflight_ms': verdict['preflight_ms']} if verdict and 'preflight_ms' in verdict else {}))
         _save(pack, data, stats_dir)
-        return dict(_view(pack, game, now), status='miss', suggestion=suggest(question, text))
+        hint = verdict.get('reason') if verdict and verdict.get('path') == 'underspecified' else None
+        return dict(_view(pack, game, now), status='miss', suggestion=suggest(question, text), **({'hint': hint} if hint else {}))
 
 
 def move_on(pack, player_id, index, stats_dir=None, now=None):

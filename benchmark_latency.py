@@ -97,6 +97,7 @@ def run(cases_path, max_cases, players, log=print):
                     settled[(pack_id, player, answer)] = time.time() - at
             time.sleep(0.2)
         judging._STOP.set()
+        metrics = [json.loads(line) for f in Path(tmp, 'judge-metrics').glob('*.jsonl') for line in f.read_text().splitlines() if line.strip()]
         db = judging.connect()
         jobs = db.execute('SELECT status, finished - created, path, finished - started FROM jobs').fetchall()
     checks = [j[1] for j in jobs if j[1] is not None]
@@ -111,6 +112,16 @@ def run(cases_path, max_cases, players, log=print):
         f'running time alone median {pct(running, 0.5):.1f} s, slowest {max(running, default=0):.1f} s; '
         f'paths {dict((p, sum(1 for j in jobs if j[2] == p)) for p in {j[2] for j in jobs})}; '
         f'OpenAI ${pq.spent_openai()[0] - spent:.3f}')
+    acks = [m for m in metrics if m.get('kind') == 'ack']
+    log('how submissions were answered: ' + ', '.join(f'{p} {sum(1 for m in acks if m["path"] == p)}' for p in sorted({m['path'] for m in acks})))
+    verify = [m for m in metrics if m.get('kind') == 'verify']
+    for stage in ('preflight_ms', 'exact_cache_ms', 'corpus_retrieval_ms', 'wikipedia_ms', 'adjudication_ms', 'web_search_ms', 'total_verification_ms'):
+        values = [m[stage] for m in verify if stage in m]
+        if values:
+            log(f'  {stage:<22} median {pct(values, 0.5):>6.0f} ms, slowest {max(values):>6.0f} ms  ({len(values)} checks)')
+    providers = sorted({m['search_provider'] for m in verify if m.get('search_provider')})
+    if providers:
+        log(f'  search provider: {", ".join(providers)}')
 
 
 if __name__ == '__main__':

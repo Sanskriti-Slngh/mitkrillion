@@ -186,7 +186,7 @@ def run_one(now=None, log=print):
     if pack is None:                          # the pack is gone (an old or test pack): nobody to settle
         log(f'Check of {text!r} dropped: its pack {pack_id} ({date}) is not available')
         return key
-    answer_stats.judge_event(pack, path, time.time() - began, stats_dir, kind='verify')
+    answer_stats.judge_event(pack, path, time.time() - began, stats_dir, kind='verify', **(verdict.get('timing') or {}))
     for player, sub_stats, sub_date in db.execute('SELECT DISTINCT player, stats_dir, pack_date FROM subs WHERE key=?', (key,)).fetchall():
         try:
             game.settle(_pack(pack_id, sub_date), player, sub_stats)
@@ -224,6 +224,8 @@ def warm():
         retrieval.hybrid('MIT dorm', 1)
         verifier.corpus_tier('MIT')
         judge._english()                     # the spelling dictionary (about a second to load)
+        import preflight
+        preflight.classify({'prompt': 'Name an MIT dorm.', 'answers': []}, 'qwe')   # the answer bank and index, once
     except Exception:  # noqa: BLE001 - only slower without it
         pass
 

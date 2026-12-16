@@ -2231,14 +2231,16 @@ class VerifierTests(unittest.TestCase):
 
     def test_tavily_stops_hard_at_its_daily_dollars(self):
         q = {'prompt': 'Name a food truck that serves MIT students.'}
-        searched = []
+        calls = []
         with patch.object(self.v, 'provider', return_value='tavily'), patch.object(self.v, 'tavily_cap', return_value=0.02), \
              patch.object(self.v, 'SPEND_DB', Path(self.dir.name) / 'spend.sqlite'), \
-             patch.object(self.v, 'connect', return_value=self.db), \
-             patch.object(self.v, 'web_search', side_effect=lambda query, name: searched.append(name) or []):
+             patch.object(self.v, 'env', return_value={'TAVILY_API_KEY': 'k'}), \
+             patch.object(self.v, '_get_json', side_effect=lambda *a, **k: calls.append(a) or {'results': []}):
             got = [self.v.web_evidence(q, name, self.db)[1] for name in ('A', 'B', 'C')]
+            with self.assertRaises(self.v.SearchCapReached):                   # a direct call is counted too
+                self.v.web_search('"D" food truck', 'D')
             self.assertEqual(self.v.provider_spent('tavily'), (2, 0.016))
-        self.assertEqual((got, searched), (['searched', 'searched', 'search cap reached'], ['A', 'B']))   # 2 x 0.8 cents fit in 2
+        self.assertEqual((got, len(calls)), (['searched', 'searched', 'search cap reached'], 2))   # 2 x 0.8 cents fit in 2
 
     def test_the_daily_search_cap(self):
         openai = patch.object(self.v, 'provider', return_value='openai')
@@ -2246,3 +2248,86 @@ class VerifierTests(unittest.TestCase):
         self.addCleanup(openai.stop)
         self.db.execute('INSERT INTO searches VALUES (?, ?)', (dt.date.today().isoformat(), self.v.SEARCHES_PER_DAY))
         self.assertEqual(self.v.web_evidence({'prompt': 'Name x.'}, 'X', self.db), ([], 'search cap reached'))
+
+
+class PreflightTests(unittest.TestCase):
+    """The local preflight: junk and underspecified answers never reach Wikipedia, the web or a model; real answers,
+    obscure ones included, always do."""
+    PEOPLE = [[['Buzz Aldrin'], 10, {}], [['Michael Massimino'], 30, {}], [['Robert Thirsk'], 60, {}], [['Ronald McNair'], 85, {}]]
+    QUESTIONS = {
+        'red': {'id': 'q:red', 'prompt': 'Name a stop on the MBTA Red Line.', 'answers': [[['Kendall/MIT'], 10, {}], [['Harvard'], 30, {}], [['Porter'], 60, {}]]},
+        'club': {'id': 'q:club', 'prompt': 'Name a club sport or team you can join at MIT.', 'answers': [[['rugby'], 10, {}], [['soccer'], 30, {}], [['MIT Fencing'], 60, {}]]},
+        'astronaut': {'id': 'q:astro', 'prompt': 'Name an astronaut who attended MIT.', 'answers': PEOPLE},
+        'nobel': {'id': 'q:nobel', 'prompt': 'Name a Nobel Prize winner affiliated with MIT.', 'answers': [[['Wolfgang Ketterle'], 10, {}], [['Robert Solow'], 30, {}], [['Esther Duflo'], 60, {}], [['Michael Rosbash'], 85, {}]]},
+        'turing': {'id': 'q:turing', 'prompt': 'Name an MIT researcher who won a Turing Award.', 'answers': [[['Barbara Liskov'], 10, {}], [['Ronald Rivest'], 30, {}], [['Michael Stonebraker'], 60, {}]]},
+        'language': {'id': 'q:lang', 'prompt': 'Name a programming language developed at MIT or by MIT researchers.', 'answers': [[['Scratch'], 10, {}], [['Logo'], 30, {}], [['Julia'], 60, {}]]},
+        'dorm': {'id': 'q:dorm', 'prompt': 'Name an MIT undergraduate dorm.', 'answers': [[['Baker House'], 10, {}], [['Simmons Hall'], 30, {}], [['Next House'], 60, {}]]},
+        'truck': {'id': 'q:truck', 'prompt': 'Name a food truck that serves MIT students.', 'answers': [[['Bon Me'], 10, {}], [['Clover'], 30, {}], [['Momogoose'], 60, {}]]},
+        'dining': {'id': 'q:dining', 'prompt': 'Name an MIT dining hall.', 'answers': [[['Baker'], 10, {}], [['Maseeh Hall'], 30, {}], [['McCormick'], 60, {}]]},
+        'sipb': {'id': 'q:clubs', 'prompt': 'Name an MIT student club.', 'answers': [[['MIT Outing Club'], 10, {}], [['Assassins Guild'], 30, {}], [['SIPB'], 60, {}]]},
+    }
+    STOPPED = [('red', 'red'), ('red', 'line'), ('red', 'qwe'), ('red', 'qwt'), ('club', 'club'), ('astronaut', 'john'),
+               ('astronaut', 'brad'), ('astronaut', 'cole'), ('astronaut', 'david'), ('astronaut', 'rebeca'), ('nobel', 'clock'),
+               ('dorm', 'etryuio')]
+    PASSING = [('turing', 'Minsky'), ('nobel', 'Feynman'), ('language', 'CLU'), ('dorm', 'Maseeh'), ('truck', "Roxy's"),
+               ('red', 'Mattapan'), ('dining', 'Lobdell'), ('sipb', 'SIPB')]
+
+    def setUp(self):
+        import preflight
+        self.p = preflight
+        # Student writing, as far as these tests need it: it has these words, not keyboard strings.
+        written = {'mit', 'minsky', 'feynman', 'clu', 'maseeh', 'roxys', 'roxy s', 'mattapan', 'lobdell', 'sipb', 'clock'}
+        self.patches = [patch.object(judge, '_written', side_effect=lambda phrase: phrase.lower() in written),
+                        patch.object(preflight, '_bank', return_value=(set(), set()))]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+
+    def test_the_regression_inputs_are_stopped_and_the_controls_pass(self):
+        for which, text in self.STOPPED:
+            outcome, _ = self.p.classify(self.QUESTIONS[which], text)
+            self.assertIn(outcome, (self.p.JUNK, self.p.UNDERSPECIFIED), text)
+        for which, text in self.PASSING:
+            self.assertEqual(self.p.classify(self.QUESTIONS[which], text)[0], self.p.PLAUSIBLE, text)
+        self.assertEqual(self.p.classify(self.QUESTIONS['red'], 'qwe')[0], self.p.JUNK)
+        self.assertEqual(self.p.classify(self.QUESTIONS['astronaut'], 'john')[1], 'Be more specific: type the full name.')
+
+    def test_stopped_answers_make_no_request_of_any_kind(self):
+        import verifier
+        with patch.object(verifier, 'local_evidence') as local, patch.object(verifier, 'web_search') as web, \
+             patch.object(verifier, 'adjudicate') as model, patch.object(verifier, 'criteria') as crit, \
+             patch.object(judge, 'wikipedia') as wiki:
+            for which, text in self.STOPPED:
+                result = verifier.decide(self.QUESTIONS[which], text)
+                self.assertEqual((result['overall'], result['basis'].split(':')[0]), ('INVALID', 'preflight'), text)
+        self.assertEqual((local.call_count, web.call_count, model.call_count, crit.call_count, wiki.call_count), (0, 0, 0, 0, 0))
+
+    def test_a_real_unlisted_answer_reaches_the_evidence_and_the_web_only_when_needed(self):
+        import verifier
+        q = self.QUESTIONS['nobel']
+        local = [{'source': 'The Tech', 'url': 'u', 'title': 't', 'text': 'Feynman', 'date': ''}]
+        for overall, searched in (('VALID', 0), ('INSUFFICIENT', 1)):
+            with tempfile.TemporaryDirectory() as d, patch.object(verifier, 'DB', Path(d) / 'v.sqlite'), \
+                 patch.object(verifier, 'criteria', return_value=['a']), \
+                 patch.object(verifier, 'local_evidence', return_value=local) as evidence, \
+                 patch.object(verifier, 'adjudicate', return_value={'overall': overall, 'familiarity': 'rare', 'name': 'Richard Feynman', 'sources': []}), \
+                 patch.object(verifier, 'web_evidence', return_value=([], 'search cap reached')) as web:
+                result = verifier.decide(q, 'Feynman')
+            self.assertEqual((evidence.call_count, web.call_count), (1, searched), overall)
+            self.assertIn('total_verification_ms', result['timing'])
+            self.assertIn('preflight_ms', result['timing'])
+
+    def test_the_game_misses_them_at_once_with_a_hint_and_queues_nothing(self):
+        with tempfile.TemporaryDirectory() as stats, patch.object(judging, 'DB', Path(stats) / 'jobs.sqlite'):
+            pack = {'date': '2026-12-14', 'id': 'pack-preflight', 'questions': [self.QUESTIONS['astronaut']] * 7}
+            t = 1_000_000.0
+            game.start_round(pack, 'player-0010', 0, stats, now=t)
+            with patch.object(judge, 'enabled', return_value=True):
+                reply = game.answer(pack, 'player-0010', 0, 'john', stats_dir=stats, now=t + 5)
+                junk = game.answer(pack, 'player-0010', 0, 'qwe', stats_dir=stats, now=t + 6)
+            self.assertEqual((reply['status'], reply.get('hint'), junk['status'], judging.stats()),
+                             ('miss', 'Be more specific: type the full name.', 'miss', {}))
+            self.assertIn('current', reply)                                  # the round goes on

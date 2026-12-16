@@ -168,7 +168,7 @@
       if (reply.suggestion) {
         input.value = reply.suggestion;
         say(`Did you mean “${reply.suggestion}”? Submit again to confirm, or edit.`);
-      } else if (reply.status === 'miss') { say('We couldn’t confirm that answer. Try another one.'); input.select(); }
+      } else if (reply.status === 'miss') { say(reply.hint || 'We couldn’t confirm that answer. Try another one.'); input.select(); }
       else say('');
       return;
     }

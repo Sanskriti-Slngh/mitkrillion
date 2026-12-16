@@ -186,13 +186,17 @@ def criteria(question, db=None):
 
 
 # ---- evidence ----------------------------------------------------------------------------------------------
-def local_evidence(question, names, k=3):
+def local_evidence(question, names, k=3, timing=None):
     """Student-writing passages that name the answer, most relevant to the question first; its Wikipedia article
-    only when the article's title is the answer."""
+    only when the article's title is the answer (at most two Wikipedia searches: the answer with "MIT", then the
+    answer alone, and the article itself only when a result's title names the answer; cached for weeks).
+    timing: a dict that receives corpus_retrieval_ms and wikipedia_ms."""
     import judge
     import knowledge
     import retrieval
+    timing = timing if timing is not None else {}
     out = []
+    began = time.perf_counter()
     try:
         topic = re.sub(r'^Name (?:an?|the|one|some) ', '', question['prompt']).rstrip('.')
         for p in retrieval.passages(retrieval.hybrid(topic, k, must_contain=[n for n in names if len(_key(n)) >= 3])):
@@ -204,6 +208,8 @@ def local_evidence(question, names, k=3):
                         'text': p['text'][max(0, at - 500):at + 700]})
     except Exception:  # noqa: BLE001 - no index: Wikipedia and the web still work
         pass
+    timing['corpus_retrieval_ms'] = round((time.perf_counter() - began) * 1000)
+    began = time.perf_counter()
     try:
         for a in judge.wikipedia(names[0], 'MIT'):
             title = a['source'].split(': ', 1)[-1]
@@ -213,6 +219,7 @@ def local_evidence(question, names, k=3):
                 break
     except Exception:  # noqa: BLE001
         pass
+    timing['wikipedia_ms'] = round((time.perf_counter() - began) * 1000)
     return out
 
 
@@ -223,6 +230,17 @@ def _searches_left(db):
     except ValueError:
         cap = SEARCHES_PER_DAY
     return cap - used
+
+
+PAGE_SECONDS = 3                # Brave: the one page fetched when no snippet names the answer
+TAVILY_RESULTS = 3              # results per Tavily search (TAVILY_RESULTS); one basic search costs the same either way
+
+
+def tavily_results():
+    try:
+        return max(1, min(5, int(env().get('TAVILY_RESULTS') or TAVILY_RESULTS)))
+    except ValueError:
+        return TAVILY_RESULTS
 
 
 def tavily_cap():
@@ -309,24 +327,42 @@ def page_text(url, name, timeout=5, limit=400_000):
     return text[max(0, at - 600):at + 900] if at >= 0 else text[:1200]
 
 
+class SearchCapReached(RuntimeError):
+    """Today's search allowance is spent (the Tavily hard stop)."""
+
+
 def web_search(query, name, context=None):
-    """[{source, url, title, text}] from the configured provider (one search)."""
+    """[{source, url, title, text}] from the configured provider (one search). A Tavily search is counted against the
+    daily hard stop here, whoever calls it; past the stop it raises SearchCapReached."""
     e = env()
     which = provider()
+    if which == 'tavily' and not _reserve_search(None):
+        raise SearchCapReached(f'Tavily daily stop (${tavily_cap():.2f}) reached')
     if which == 'brave':
+        # Snippets first; at most one page fetched, and only when no snippet names the answer (in the background,
+        # with a short limit, so a slow site costs at most PAGE_SECONDS).
         data = _get_json('https://api.search.brave.com/res/v1/web/search?' + urllib.parse.urlencode({'q': query, 'count': 5}),
                          headers={'X-Subscription-Token': e['BRAVE_API_KEY'], 'Accept': 'application/json'})
-        results = (data.get('web') or {}).get('results', [])[:3]
-        return [{'source': 'web', 'url': r.get('url', ''), 'title': html.unescape(re.sub('<[^>]+>', '', r.get('title', ''))),
-                 'date': r.get('page_age', '')[:10],
-                 'text': ' '.join(html.unescape(re.sub('<[^>]+>', '', s)) for s in [r.get('description', '')] + r.get('extra_snippets', [])[:3])
-                         + ' ' + page_text(r.get('url', ''), name)} for r in results]
+        clean = lambda t: html.unescape(re.sub('<[^>]+>', '', t or ''))
+        rows = [{'source': 'web', 'url': r.get('url', ''), 'title': clean(r.get('title', '')), 'date': r.get('page_age', '')[:10],
+                 'text': ' '.join(clean(x) for x in [r.get('description', '')] + r.get('extra_snippets', [])[:3])}
+                for r in (data.get('web') or {}).get('results', [])[:3]]
+        key = _key(name)
+        if rows and not any(key and key in _key(r['text'] + ' ' + r['title']) for r in rows):
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(1) as pool:
+                try:
+                    rows[0]['text'] += ' ' + pool.submit(page_text, rows[0]['url'], name, PAGE_SECONDS).result(timeout=PAGE_SECONDS + 1)
+                except Exception:  # noqa: BLE001 - the snippets stand alone
+                    pass
+        return rows
     if which == 'tavily':
+        n = tavily_results()
         data = _get_json('https://api.tavily.com/search', headers={'Content-Type': 'application/json'},
-                         data=json.dumps({'api_key': e['TAVILY_API_KEY'], 'query': query, 'max_results': 3,
+                         data=json.dumps({'api_key': e['TAVILY_API_KEY'], 'query': query, 'max_results': n,
                                           'search_depth': 'basic'}).encode())
         return [{'source': 'web', 'url': r.get('url', ''), 'title': r.get('title', ''), 'date': '',
-                 'text': r.get('content', '')[:1500]} for r in data.get('results', [])[:3]]
+                 'text': r.get('content', '')[:1500]} for r in data.get('results', [])[:n]]
     # OpenAI's web search: the model searches and quotes what the pages say (adjudication stays separate).
     import propose_questions as pq
     tool = {'type': 'web_search', **({'search_context_size': context} if context else {})}   # low: less page text, faster
@@ -358,10 +394,12 @@ def web_evidence(question, name, db):
     row = db.execute('SELECT results, expires FROM evidence WHERE entity_key=? AND query=?', (key, query)).fetchone()
     if row and row[1] >= _today():
         return json.loads(row[0]), 'cached'
-    if not _reserve_search(db):
+    if provider() != 'tavily' and not _reserve_search(db):    # Tavily counts inside web_search
         return [], 'search cap reached'
     try:
         results = web_search(query, name)
+    except SearchCapReached:
+        return [], 'search cap reached'
     except Exception as exc:  # noqa: BLE001
         return [], f'web search failed: {type(exc).__name__}'
     _count_search(db)
@@ -370,19 +408,6 @@ def web_evidence(question, name, db):
     db.commit()
     return results, 'searched'
 
-
-
-from concurrent.futures import ThreadPoolExecutor as _Pool  # noqa: E402
-_SEARCHES = _Pool(8, thread_name_prefix='web-search')
-
-
-def _web_in_thread(question, name):
-    """web_evidence on its own database connection (it runs beside the judge call)."""
-    db = connect()
-    try:
-        return web_evidence(question, name, db)
-    finally:
-        db.close()
 
 # ---- adjudication ------------------------------------------------------------------------------------------
 ADJUDICATE = ('You check one answer to an MIT trivia question against evidence. Use ONLY the evidence below, never '
@@ -445,13 +470,26 @@ def _decide(question, typed, corrected=None, listed=(), db=None, log=lambda m: N
     web=False (the nightly pre-check's first pass): our own evidence only, and an insufficient result is not saved,
     so a player who types it later still gets the web search.
     offline=True (at submit time): only what needs no request, an exact check on cached data or a saved verdict;
-    None when neither settles it."""
+    None when neither settles it.
+    The order: the local preflight (junk and underspecified answers stop here, preflight.py), exact checks and saved
+    verdicts, our own evidence (student writing, Wikipedia), the judge on it, and only when that evidence is not
+    enough a web search and the judge again. result["timing"] has each stage in milliseconds."""
+    started = time.perf_counter()
+    timing = {}
     names = [n for n in dict.fromkeys([corrected, typed]) if n]
     import exact_checks
+    import preflight
+    outcome, note = preflight.classify(question, typed)
+    timing['preflight_ms'] = round((time.perf_counter() - started) * 1000)
+    if outcome != preflight.PLAUSIBLE:        # no request of any kind for these
+        return {'overall': 'INVALID', 'name': typed, 'reason': note, 'basis': f'preflight: {outcome.lower()}',
+                'preflight': outcome, 'sources': [], 'typed': typed, 'timing': timing}
+    began = time.perf_counter()
     for name in names:                        # a lookup, where one applies, before any model (exact_checks.py)
         ruled = exact_checks.check(question, name, listed, offline=offline)
         if ruled:
-            return dict(ruled, typed=typed)
+            timing['exact_cache_ms'] = round((time.perf_counter() - began) * 1000)
+            return dict(ruled, typed=typed, timing=timing)
     db = db or connect()
     entity = _key(names[0])
     qkey = question_key(question)
@@ -460,8 +498,9 @@ def _decide(question, typed, corrected=None, listed=(), db=None, log=lambda m: N
                          (qkey, _key(name), RULES_VERSION)).fetchone()
         if row and row[2] >= _today():
             break
+    timing['exact_cache_ms'] = round((time.perf_counter() - began) * 1000)
     if row and row[2] >= _today():
-        return dict(json.loads(row[1]), cached=True)
+        return dict(json.loads(row[1]), cached=True, timing=timing)
     if offline:
         return None
     with _LOCK:                               # one search per entity at a time, whatever the number of players
@@ -472,27 +511,28 @@ def _decide(question, typed, corrected=None, listed=(), db=None, log=lambda m: N
         waiter.wait(60)
         return _decide(question, typed, corrected, listed, db, log, web, offline)
     try:
-        # The web search starts now, alongside our own evidence and the first judge call: when that call says "not
-        # enough", the results are usually already here (about a second saved). It is used only then.
-        searching = _SEARCHES.submit(_web_in_thread, question, names[0]) if web else None
         crit = criteria(question)
-        evidence = local_evidence(question, names)
+        evidence = local_evidence(question, names, timing=timing)
+        began = time.perf_counter()
         result = adjudicate(question, crit, names[0], evidence, listed) if evidence else {'overall': 'INSUFFICIENT'}
+        timing['adjudication_ms'] = round((time.perf_counter() - began) * 1000)
         basis = 'student writing / Wikipedia'
         if result['overall'] == 'INSUFFICIENT' and not web:
-            return dict(result, basis='not settled by our own sources', typed=typed)
-        if result['overall'] == 'INSUFFICIENT':
-            try:
-                found, how = searching.result(timeout=40)
-            except Exception as exc:  # noqa: BLE001 - a failed search is not a verdict
-                found, how = [], f'web search failed: {type(exc).__name__}'
+            return dict(result, basis='not settled by our own sources', typed=typed, timing=timing)
+        if result['overall'] == 'INSUFFICIENT':          # only now, and only for an answer that passed the preflight
+            began = time.perf_counter()
+            found, how = web_evidence(question, names[0], db)
+            timing.update(search_provider=provider(), web_search_ms=round((time.perf_counter() - began) * 1000))
             if found:
+                began = time.perf_counter()
                 result = adjudicate(question, crit, names[0], evidence + found, listed)
+                timing['adjudication_ms'] += round((time.perf_counter() - began) * 1000)
                 basis = 'web search' + (' (cached)' if how == 'cached' else '')
             else:
                 basis = how
         tier = rarer(FAMILIARITY_TIER.get(result.get('familiarity'), 'JUNIOR'), corpus_tier(result.get('name') or names[0]))
-        result.update(basis=basis, tier=tier, typed=typed)
+        timing['total_verification_ms'] = round((time.perf_counter() - started) * 1000)
+        result.update(basis=basis, tier=tier, typed=typed, timing=timing)
         days = {'VALID': VALID_DAYS, 'LISTED': VALID_DAYS, 'INVALID': INVALID_DAYS}.get(result['overall'], INSUFFICIENT_DAYS)
         db.execute('INSERT OR REPLACE INTO verdicts VALUES (?,?,?,?,?,?,?)',
                    (qkey, entity, RULES_VERSION, result['overall'], json.dumps(result, ensure_ascii=False), _today(), _later(days)))
@@ -539,7 +579,7 @@ def likely_guesses(question, listed, n=PRECHECK_GUESSES):
 
 def precheck(question, guesses, listed=(), dollars=None, log=lambda m: None, workers=4):
     """Decide guesses before anyone plays, so a player who types one gets the saved verdict at once.
-    Each guess gets the full check (the web search runs alongside), `workers` at a time, most likely first, while the
+    Each guess gets the full check (the web only when our own evidence is not enough), `workers` at a time, most likely first, while the
     night's spending stays under `dollars`; guesses past it are left for the live judge. Returns {"VALID": n, ...}."""
     from concurrent.futures import ThreadPoolExecutor
     import propose_questions as pq
