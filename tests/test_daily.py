@@ -20,6 +20,7 @@ import quality
 # Tests never call the real LLM or read the real editorial verdicts.
 _TEST_DIR = tempfile.TemporaryDirectory()
 patch.object(propose_questions, 'api_key', return_value=None).start()
+patch.object(propose_questions, 'LEDGER', Path(_TEST_DIR.name) / 'llm-spend.json').start()   # nor the real spending ledger
 import judge
 patch.object(judge, 'api_key', return_value=None).start()      # nor the answer judge (Liquid d1.3)
 patch.object(judge, 'RULES', Path(_TEST_DIR.name) / 'rules.json').start()             # nor real judge rules
@@ -27,6 +28,15 @@ patch.object(families, 'DISCOVERED', Path(_TEST_DIR.name) / 'discovered.json').s
 patch.object(quality, 'CACHE', Path(_TEST_DIR.name) / 'quality.json').start()
 patch.object(profiles, 'PROFILES', Path(_TEST_DIR.name) / 'profiles').start()           # nor real player profiles
 patch.object(families, 'DATA_SOURCE_QUESTIONS', True).start()   # most tests build packs from the data-first generators
+import retrieval, knowledge
+patch.object(retrieval, 'DB', Path(_TEST_DIR.name) / 'index' / 'passages.sqlite').start()      # nor the real passage index
+patch.object(retrieval, 'VECTORS', Path(_TEST_DIR.name) / 'index' / 'vectors.npy').start()
+patch.object(knowledge, 'DB', Path(_TEST_DIR.name) / 'index' / 'knowledge.sqlite').start()     # nor real knowledge
+patch.object(knowledge, 'CENTROIDS', Path(_TEST_DIR.name) / 'index' / 'centroids.npy').start()
+import judging, verifier
+patch.object(judging, 'DB', Path(_TEST_DIR.name) / 'judge' / 'jobs.sqlite').start()             # nor real answer checks
+patch.object(verifier, 'DB', Path(_TEST_DIR.name) / 'judge' / 'verifier.sqlite').start()
+patch.object(verifier, 'SPEND_DB', Path(_TEST_DIR.name) / 'judge' / 'search-spend.sqlite').start()   # nor the real search count
 
 class _Reviewed:
     """Pack building in tests: every question has passed editorial review (the gate itself is tested in QualityGateTests)."""
@@ -40,7 +50,10 @@ class _Reviewed:
 patch.object(gen, 'quality', _Reviewed).start()
 import ops
 REAL_REFRESH = ops.refresh_corpus
+REAL_GROW = ops.grow_knowledge
 patch.object(ops, 'refresh_corpus', lambda **k: None).start()     # nor fetch student writing from the web
+patch.object(ops, 'grow_knowledge', lambda **k: None).start()      # nor read passages with an LLM
+patch.object(ops, 'precheck_packs', lambda *a, **k: None).start()  # nor pre-check answers with OpenAI
 import ratelimit
 import server
 import sources
@@ -461,6 +474,79 @@ class AnswerLogTests(unittest.TestCase):
             self.assertTrue(handler.translate_path(path).endswith(name), path)
 
 
+class ExactCheckTests(unittest.TestCase):
+    """Lookups before the judge: MBTA lines and where a place is; anything unclear goes to the judge."""
+    LINES = {'red': ['Central', 'Kendall/MIT', 'Shawmut'], 'green': ['Copley', 'Government Center'],
+             'blue': ['Government Center'], 'orange': ['Haymarket']}
+
+    def test_mbta_lines(self):
+        import exact_checks as x
+        q = {'prompt': 'Name a stop on the MBTA Red Line.'}
+        with patch.object(x, 'stations', return_value=self.LINES), patch.object(x, 'tier', return_value='JUNIOR'):
+            self.assertEqual(x.check(q, 'Shawmut')['overall'], 'VALID')
+            self.assertEqual(x.check(q, 'central square')['name'], 'Central')
+            wrong = x.check(q, 'Government Center')
+            self.assertEqual((wrong['overall'], wrong['reason']),
+                             ('INVALID', 'Government Center is on the Blue and Green Line, not the Red Line (MBTA)'))
+            self.assertEqual(x.check(q, 'Kendall', ['Kendall/MIT'])['overall'], 'LISTED')
+            self.assertIsNone(x.check(q, 'Harvard Yard'))                         # no station: the judge decides
+            self.assertIsNone(x.check({'prompt': 'Name an MIT dorm.'}, 'Central'))
+
+    def test_places_in_a_square(self):
+        import exact_checks as x
+        q = {'prompt': 'Name a restaurant in Central Square.'}
+        def locations(answer, area):
+            return {'Legal Sea Foods': [('Legal Sea Foods', 'restaurant', 1364, 'u')],
+                    'Toscanini': [('Toscanini', 'ice_cream', 120, 'u')],
+                    'Edge Place': [('Edge Place', 'restaurant', 650, 'u')],
+                    'Pammys': [('Pammys', 'restaurant', 300, 'u')]}.get(answer, [])
+        with patch.object(x, '_locations', side_effect=locations), patch.object(x, 'tier', return_value='JUNIOR'):
+            self.assertEqual(x.check(q, 'Legal Sea Foods')['overall'], 'INVALID')
+            self.assertEqual(x.check(q, 'Pammys')['overall'], 'VALID')
+            self.assertIsNone(x.check(q, 'Toscanini'))       # an ice cream shop: is it a restaurant? the judge decides
+            self.assertIsNone(x.check(q, 'Edge Place'))      # between in and out: the judge decides
+            self.assertIsNone(x.check(q, 'Mary Chung'))      # not on the map
+            self.assertIsNone(x.check(q, 'Legal Sea Foods Kendall', ['Legal Sea Foods']))   # names a listed answer
+
+    def test_the_verifier_asks_the_exact_check_first(self):
+        import verifier
+        ruled = {'overall': 'INVALID', 'name': 'Copley', 'reason': 'r', 'sources': [], 'basis': 'exact check: MBTA'}
+        with patch('exact_checks.check', return_value=ruled), patch.object(verifier, 'adjudicate') as model:
+            self.assertEqual(verifier.decide({'prompt': 'Name a stop on the MBTA Red Line.'}, 'Copley')['overall'], 'INVALID')
+        self.assertEqual(model.call_count, 0)
+
+
+class JudgeMetricsTests(unittest.TestCase):
+    """Every typed answer is logged with how it was decided; the evening email compares the day with the targets."""
+
+    def test_paths_are_logged_and_summed(self):
+        with tempfile.TemporaryDirectory() as stats:
+            t = 1_000_000.0
+            game.start_round(JUDGE_PACK, 'player-0005', 0, stats, now=t)
+            with patch.object(judge, 'enabled', return_value=True):
+                game.answer(JUDGE_PACK, 'player-0005', 0, 'Harvard Yard', stats_dir=stats, now=t + 5)
+            game.answer(JUDGE_PACK, 'player-0005', 0, 'Baker', stats_dir=stats, now=t + 6)
+            answer_stats.judge_event(JUDGE_PACK, 'web', 4.2, stats, kind='verify')
+            with patch.object(propose_questions, 'spent_on', return_value=0.01):
+                m = answer_stats.judge_metrics(JUDGE_PACK['date'], stats)
+        self.assertEqual((m['answers'], m['paths'], m['without_api'], m['queued'], m['web'], m['verify_median_ms']),
+                         (2, {'queued': 1, 'list': 1}, 0.5, 0.5, 0.5, 4200))
+        self.assertLess(m['p95_ms'], 1000)                                   # the reply never waits for the check
+        text = ops.preview_text(JUDGE_PACK, metrics=m)
+        self.assertIn('needed a web search: 50.0% [below 2%: MISSED]', text)
+        self.assertIn('each check took median 4.2 s', text)
+
+    def test_spending_is_labelled_by_purpose(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(propose_questions, 'LEDGER', Path(d) / 'spend.json'):
+            with propose_questions.purpose('judge'):
+                propose_questions.record_cost(0.01)
+                with propose_questions.purpose('precheck'):     # the outer label wins
+                    propose_questions.record_cost(0.02)
+            propose_questions.record_cost(0.04)                 # unlabelled (discovery)
+            self.assertEqual(propose_questions.spent_on('judge'), 0.03)
+            self.assertEqual(propose_questions.spent_openai()[0], 0.07)
+
+
 if __name__ == '__main__':
     unittest.main()
 
@@ -671,9 +757,12 @@ class JudgeTests(unittest.TestCase):
         self.stats = self.dir.name
         self.quiet = patch.object(judge, 'evidence', return_value=([], {}))
         self.quiet.start()
+        self.jobs = patch.object(judging, 'DB', Path(self.dir.name) / 'jobs.sqlite')   # each test its own checks
+        self.jobs.start()
 
     def tearDown(self):
         self.quiet.stop()
+        self.jobs.stop()
         self.dir.cleanup()
 
     def decide(self, text, reply=None, error=None):
@@ -729,19 +818,106 @@ class JudgeTests(unittest.TestCase):
         retry, _ = self.decide('Simon Johnson', decision(tier=('SENIOR', 0.9)))   # judged properly once it is back
         self.assertEqual(retry['row'][1], 85)
 
-    def test_the_game_accepts_judged_answers_and_limits_calls(self):
+    def test_answers_not_on_the_list_are_checked_in_the_background(self):
         stats, t = self.stats, 1_000_000.0
         game.start_round(JUDGE_PACK, 'player-0001', 0, stats, now=t)
-        with patch.object(judge, 'enabled', return_value=True), \
-             patch.object(judge, 'call', side_effect=[OSError('down')] * judge.PER_ROUND):
-            for n in range(judge.PER_ROUND + 2):
-                result = game.answer(JUDGE_PACK, 'player-0001', 0, f'guess {n}', stats_dir=stats, now=t + 5)
-                self.assertEqual(result['status'], 'miss')
+        with patch.object(judge, 'enabled', return_value=True):
+            statuses = [game.answer(JUDGE_PACK, 'player-0001', 0, f'guess {n}', stats_dir=stats, now=t + 5)['status']
+                        for n in range(judging.PENDING_PER_ROUND + 2)]
+        self.assertEqual(statuses, ['pending'] * judging.PENDING_PER_ROUND + ['miss', 'miss'])   # the limit per round
         game.start_round(JUDGE_PACK, 'player-0002', 0, stats, now=t)
-        with patch.object(judge, 'enabled', return_value=True), \
-             patch.object(judge, 'call', return_value=decision(tier=('JUNIOR', 0.9))):
-            result = game.answer(JUDGE_PACK, 'player-0002', 0, 'Café Spice', stats_dir=stats, now=t + 5)
-        self.assertEqual((result['status'], result['points'], result.get('judged')), ('hit', 60, True))
+        reply = self._check('player-0002', 'Café Spice', t + 5)
+        self.assertEqual((reply['status'], reply['current']['checks']), ('pending', [{'text': 'Café Spice', 'state': 'pending'}]))
+        self.assertEqual(reply['current']['secondsLeft'], 23.0)          # the clock keeps running
+        self._drain(return_value=decision(tier=('JUNIOR', 0.9)))
+        view = game.state(JUDGE_PACK, 'player-0002', stats, now=t + 7)
+        self.assertEqual((len(view['rounds']), view['rounds'][0]['points'], view['rounds'][0].get('judged')), (1, 60, True))
+        self.assertNotIn('current', view)                                  # the check came back right: the round ended
+
+    def _check(self, player, text, at):
+        with patch.object(judge, 'enabled', return_value=True):
+            return game.answer(JUDGE_PACK, player, 0, text, stats_dir=self.stats, now=at)
+
+    def _drain(self, **call):
+        with patch.object(judge, 'enabled', return_value=True), patch.object(judge, 'call', **call), \
+             patch.object(judge, '_CORPUS', None):
+            judging.drain()
+
+    def test_clear_junk_is_missed_at_once_and_never_checked(self):
+        written = lambda phrase: phrase.lower() in ('sipb', 'mit', 'tfp')         # what student writing contains
+        with patch.object(judge, '_written', side_effect=written):
+            for text in ('idk', 'I dont know', 'aaaa', 'asdf', 'qwerty', 'bcdfg', '???', 'pass'):
+                self.assertTrue(judge.junk(text), text)
+            for text in ('SIPB', 'MIT', 'Lobdell', '6.006', '18.02', 'Bon Me', 'TFP', 'pizza'):
+                self.assertFalse(judge.junk(text), text)                   # real answers, acronyms, class numbers
+        with patch.object(judge, '_written', return_value=None):
+            self.assertFalse(judge.junk('TFP'))                            # no passage index: acronyms are never junk
+        t = 1_000_000.0
+        game.start_round(JUDGE_PACK, 'player-0009', 0, self.stats, now=t)
+        reply = self._check('player-0009', 'asdf', t + 5)
+        self.assertEqual((reply['status'], judging.stats()), ('miss', {}))   # no background check queued
+
+    def test_the_earliest_valid_answer_wins_whatever_order_checks_finish(self):
+        t = 1_000_000.0
+        game.start_round(JUDGE_PACK, 'player-0003', 0, self.stats, now=t)
+        self.assertEqual(self._check('player-0003', 'Café Spice', t + 5)['status'], 'pending')
+        hit = self._check('player-0003', 'Baker', t + 8)                  # on the list, typed later: provisional
+        self.assertEqual((hit['status'], hit['points'], hit.get('provisional'), hit['pending']), ('hit', 30, True, True))
+        self._drain(return_value=decision(tier=('JUNIOR', 0.9)))
+        view = game.state(JUDGE_PACK, 'player-0003', self.stats, now=t + 9)
+        self.assertEqual((view['rounds'][0]['points'], view['rounds'][0]['answer'], view['pending']), (60, 'Café Spice', False))
+        game.start_round(JUDGE_PACK, 'player-0004', 0, self.stats, now=t)
+        self._check('player-0004', 'Harvard Yard', t + 5)
+        self._check('player-0004', 'Baker', t + 8)
+        self._drain(return_value=decision(tier=('NONE', 0.9)))           # the earlier answer was wrong: Baker counts
+        view = game.state(JUDGE_PACK, 'player-0004', self.stats, now=t + 9)
+        self.assertEqual((view['rounds'][0]['points'], view['rounds'][0]['checks']), (30, [{'text': 'Harvard Yard', 'state': 'rejected'}]))
+
+    def test_a_failed_check_is_tried_again_and_never_called_wrong(self):
+        t = 1_000_000.0
+        game.start_round(JUDGE_PACK, 'player-0005', 0, self.stats, now=t)
+        self._check('player-0005', 'Café Spice', t + 5)
+        self._drain(side_effect=OSError('down'))
+        self.assertEqual(judging.stats(), {'queued': 1})                   # waiting to be tried again
+        view = game.state(JUDGE_PACK, 'player-0005', self.stats, now=t + 40)   # the round timed out: still checking
+        self.assertEqual((view['rounds'][0]['points'], view['pending']), (0, True))
+        with patch.object(judging, 'GIVE_UP_HOURS', 0):
+            judging.connect().execute('UPDATE jobs SET next_try=0')
+            judging.connect().commit()
+            self._drain(side_effect=OSError('down'))
+        view = game.state(JUDGE_PACK, 'player-0005', self.stats, now=t + 41)
+        self.assertEqual((view['pending'], view['rounds'][0]['checks']), (False, [{'text': 'Café Spice', 'state': 'unresolved'}]))
+
+    def test_one_check_for_everyone_and_a_restart_loses_nothing(self):
+        t = 1_000_000.0
+        for player in ('player-0006', 'player-0007'):
+            game.start_round(JUDGE_PACK, player, 0, self.stats, now=t)
+            self._check(player, 'Café Spice', t + 5)
+        self.assertEqual(judging.stats(), {'queued': 1})                   # the same answer: one check
+        judging._claim()                                                   # a worker took it, then the server stopped
+        self.assertEqual((judging.stats(), judging.recover()), ({'running': 1}, 1))
+        self._drain(return_value=decision(tier=('JUNIOR', 0.9)))
+        for player in ('player-0006', 'player-0007'):
+            self.assertEqual(game.state(JUDGE_PACK, player, self.stats, now=t + 6)['rounds'][0]['points'], 60)
+
+    def test_moving_on_and_a_provisional_leaderboard_score(self):
+        t = 1_000_000.0
+        player = 'player-0008'
+        for i in range(7):
+            game.start_round(JUDGE_PACK, player, i, self.stats, now=t + i * 40)
+            if i < 6:
+                game.answer(JUDGE_PACK, player, i, 'Baker', stats_dir=self.stats, now=t + i * 40 + 5)
+        with patch.object(judge, 'enabled', return_value=True):
+            game.answer(JUDGE_PACK, player, 6, 'Café Spice', stats_dir=self.stats, now=t + 245, name='Tim')
+        moved = game.move_on(JUDGE_PACK, player, 6, self.stats, now=t + 246)
+        self.assertEqual((moved['status'], moved['finished'], moved['pending']), ('moved on', True, True))
+        board = answer_stats.leaderboard(JUDGE_PACK, player, stats_dir=self.stats)
+        self.assertEqual((board['you']['score'], board['you'].get('provisional')), (180, True))
+        self._drain(return_value=decision(tier=('JUNIOR', 0.9)))
+        board = answer_stats.leaderboard(JUDGE_PACK, player, stats_dir=self.stats)
+        self.assertEqual((board['you']['score'], board['you'].get('provisional'), board['you']['name']), (240, None, 'Tim'))
+        scores = json.loads((Path(self.stats) / 'scores' / f"{JUDGE_PACK['date']}.json").read_text())
+        self.assertEqual(scores['pack-judge'], {'240': 1})                 # the histogram moved with the score
 
     def test_the_owner_sees_rules_and_accepted_answers(self):
         import ops
@@ -1393,7 +1569,7 @@ class QualityGateTests(unittest.TestCase):
         self.assertEqual([quality.verdict(self.spec(i, p)) for i, p in [('a', 'Name an MIT dorm.'), ('b', 'Name a hack on Kresge Oval.'),
                                                                          ('c', 'Name a former frat.')]], [True, False, False])
         self.assertIsNone(quality.verdict(self.spec('a', 'Name an MIT dorm or house.')))   # new wording: review again
-        # A factual doubt waits for the evidence check; then the question passes if 7 answers remain.
+        # A factual doubt waits for the evidence check; then the question passes if 6 answers remain.
         data = json.loads(quality.CACHE.read_text())
         data['a'].update(factual_error=True, scores=dict(good, correctness=6), disputed=['Answer 3'])
         quality.CACHE.write_text(json.dumps(data))
@@ -1403,7 +1579,7 @@ class QualityGateTests(unittest.TestCase):
         quality.CACHE.write_text(json.dumps(data))
         self.assertTrue(quality.verdict(dorm))
         self.assertEqual(quality.removed(dorm), {'k3'})
-        data['a'].update(removed=[f'k{n}' for n in range(34)])               # only 6 left
+        data['a'].update(removed=[f'k{n}' for n in range(35)])               # only 5 left (6 is the minimum)
         quality.CACHE.write_text(json.dumps(data))
         self.assertFalse(quality.verdict(dorm))
         self.assertEqual(quality.play(good), 90)
@@ -1520,6 +1696,15 @@ class WeeklyCorpusTests(unittest.TestCase):
         now = dt.datetime(2026, 12, day, 10, 0, tzinfo=ops.EASTERN)
         ops.run(now, lambda d: GAME_PACK, log=lambda m: None, state_path=self.state, supply=lambda *a, **k: (7, []),
                 promote=lambda log=None: [], fetch_corpus=fetch)
+
+    def test_reads_passages_into_knowledge_once_a_day(self):
+        learned = []
+        for day in (14, 14, 15):
+            now = dt.datetime(2026, 12, day, 10, 0, tzinfo=ops.EASTERN)
+            ops.run(now, lambda d: GAME_PACK, log=lambda m: None, state_path=self.state, supply=lambda *a, **k: (7, []),
+                    promote=lambda log=None: [], fetch_corpus=lambda **k: None, learn=lambda log=None: learned.append(day))
+        self.assertEqual(learned, [14, 15])
+        self.assertEqual(REAL_GROW(log=lambda m: None, grow=lambda n, log=None: n), ops.KNOWLEDGE_PER_DAY)
 
     def test_fetches_once_a_week(self):
         fetched = []
@@ -1685,8 +1870,9 @@ class CandidateSourceTests(unittest.TestCase):
             [{'name': "Toscanini's Ice Cream", 'aliases': ['Tosci']}],
             [{'name': "Toscanini's", 'aliases': [], 'from': 'OpenStreetMap'}, {'name': 'Zuzu', 'aliases': [], 'from': 'OpenStreetMap'}],
             [{'name': 'the Zuzu', 'aliases': [], 'from': 'student writing'}])
+        # Same entity (case, punctuation, "the", possessive) merges; a longer name does not swallow a shorter one.
         self.assertEqual([(c['name'], c['from']) for c in merged],
-                         [("Toscanini's Ice Cream", 'LLM, OpenStreetMap'), ('Zuzu', 'OpenStreetMap, student writing')])
+                         [("Toscanini's Ice Cream", 'LLM'), ("Toscanini's", 'OpenStreetMap'), ('Zuzu', 'OpenStreetMap, student writing')])
 
     def test_names_near_the_phrases_in_several_documents_become_candidates(self):
         import discover
@@ -1792,3 +1978,271 @@ class PlayerAnswerTests(unittest.TestCase):
         self.assertIn('Kung Fu Tea; Tiger Sugar', asked[0])
         self.assertIn('Boba Guys', asked[0])
         self.assertEqual(discover.player_ideas([], log=lambda m: None), [])
+
+
+class SixAnswerTests(unittest.TestCase):
+    def test_six_answers_fill_the_tiers_with_one_frosh(self):
+        self.assertEqual(families.assign_tiers(6), [10, 30, 60, 60, 85, 100])
+        self.assertEqual(len(families.assign_tiers(7)), 7)
+        with self.assertRaises(ValueError):
+            families.assign_tiers(5)
+        q = {'prompt': 'Name x.', 'source': {'url': 'https://mitadmissions.org/'},
+             'answers': [[[f'A{i}'], p, {'url': 'https://mitadmissions.org/'}] for i, p in enumerate([10, 30, 60, 60, 85, 100])]}
+        gen.validate_question(q)
+
+
+class RetrievalTests(unittest.TestCase):
+    """The passage index: sentence-bounded passages, exact-term search, incremental updates."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.db = retrieval.connect(Path(self.dir.name) / 'p.sqlite')
+
+    def tearDown(self):
+        self.db.close()
+        self.dir.cleanup()
+
+    def test_passages_end_at_sentences_and_short_tails_join(self):
+        text = ' '.join(f'Sentence number {i} is here.' for i in range(120))
+        spans = retrieval.split_passages(text, words=100, min_words=40)
+        self.assertTrue(all(text[a:b].rstrip().endswith('.') for a, b in spans))
+        self.assertTrue(all(len(text[a:b].split()) >= 40 for a, b in spans))
+        self.assertEqual(text[spans[0][0]:spans[-1][1]].strip(), text.strip())
+
+    def test_index_is_incremental_and_searchable(self):
+        docs = [{'source': 'thetech', 'link': 'https://thetech.com/a', 'date': '2018-02-01', 'title': 'Tosci',
+                 'text': 'Toscanini’s has been at 899 Main Street since 1981. Students line up for burnt caramel.'},
+                {'source': 'admissions', 'link': 'https://mitadmissions.org/b', 'date': '2019-04-04', 'title': '6.009',
+                 'text': 'I took the 6.009 quiz on Wednesday and then studied in the Banana Lounge.'}]
+        self.assertEqual(retrieval.index_documents(docs, self.db, log=lambda m: None), (2, 2))
+        self.assertEqual(retrieval.index_documents(docs, self.db, log=lambda m: None), (0, 0))        # unchanged: nothing
+        docs[1] = dict(docs[1], text='I took the 6.009 quiz on Wednesday, then went to the Stud.')
+        self.assertEqual(retrieval.index_documents(docs, self.db, log=lambda m: None), (1, 1))        # changed: re-read
+        self.assertEqual(len(retrieval.keyword('Banana Lounge', db=self.db, phrase=True)), 0)         # the old text is gone
+        [hit] = retrieval.passages(retrieval.keyword('Toscanini', db=self.db, phrase=True), self.db)
+        self.assertEqual((hit['url'], hit['date']), ('https://thetech.com/a', '2018-02-01'))
+        self.assertEqual(len(retrieval.keyword('6.009', db=self.db, phrase=True)), 1)
+        with patch.object(retrieval, 'semantic', return_value=[]):
+            self.assertEqual(retrieval.hybrid('caramel ice cream', db=self.db, must_contain=['Toscanini’s']), [hit['id']])
+            self.assertEqual(retrieval.hybrid('caramel', db=self.db, must_contain=['Herrell’s']), [])
+
+
+class KnowledgeTests(unittest.TestCase):
+    """Facts tied to passages; patterns need several distinct entities."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.db = knowledge.connect(Path(self.dir.name) / 'k.sqlite')
+
+    def tearDown(self):
+        self.db.close()
+        self.dir.cleanup()
+
+    def test_same_entity_spellings_share_a_key(self):
+        self.assertEqual(knowledge.entity_key("The Toscanini's"), knowledge.entity_key('Toscanini’s'))
+        self.assertNotEqual(knowledge.entity_key('Simmons'), knowledge.entity_key('Simmons Hall Dining'))
+
+    def test_only_listed_predicates_are_kept_and_patterns_need_five_entities(self):
+        import patterns
+        groups = ['Logarhythms', 'Chorallaries', 'Toons', 'Cross Products', 'Muses']
+        for i, g in enumerate(groups):
+            knowledge.observe(self.db, g, 'club or student group', 'is_a', 'a cappella group', i, f'doc{i}')
+        knowledge.observe(self.db, 'Banana Lounge', 'place on campus', 'returned_to__tap_access', 'Oct. 5', 9, 'd')
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM observations').fetchone()[0], 5)
+        mined = patterns.mine(self.db)
+        self.assertIn({'kind': 'category', 'category': 'a cappella group', 'entities': sorted(groups)}, mined)
+        self.assertEqual(patterns.mine(self.db, minimum=6), [])
+
+    def test_novelty_drops_near_duplicates_and_repeated_answer_pools(self):
+        import numpy as np
+        import patterns
+        vec = {'Name an MIT a cappella group.': [1, 0, 0], 'Name an a cappella group at MIT.': [0.99, 0.14, 0],
+               'Name an MIT hackathon.': [0, 1, 0], 'Name a dorm.': [0, 0, 1]}
+        fake = lambda texts, query=False: np.array([vec[t] for t in texts], dtype='float32')
+        ideas = [{'idea': 'Name an a cappella group at MIT.', 'scores': {}},
+                 {'idea': 'Name an MIT hackathon.', 'seeds': ['HackMIT', 'MakeMIT'], 'scores': {'accessibility': 8}},
+                 {'idea': 'Name a dorm.', 'seeds': ['Baker', 'Simmons'], 'scores': {}}]
+        with patch.object(retrieval, 'embed', side_effect=fake):
+            kept = patterns.prioritize(ideas, ['Name an MIT a cappella group.'], [{'baker', 'simmons', 'next house'}], self.db)
+        self.assertEqual([i['idea'] for i in kept], ['Name an MIT hackathon.'])
+
+
+class ExploreTests(unittest.TestCase):
+    """Verified answers become new leads; the loop stops when rounds stop adding answers."""
+
+    def test_leads_from_verified_answers_and_saturation(self):
+        import explore
+        question = {'prompt': 'Name an MIT a cappella group.', 'what_counts': 'x', 'phrases': [], 'topic': 'clubs', 'seeds': []}
+        truth = {'logarhythms', 'chorallaries', 'toons', 'muses', 'techiya'}
+        verify = lambda q, c, key, deep=False: {'status': 'supported' if knowledge.entity_key(c['name']) in truth else 'contradicted',
+                                               'valid': 0.9, 'evidence': [{}]}
+        found = iter([[{'name': 'Muses', 'aliases': [], 'from': 'retrieved writing'}, {'name': 'Techiya', 'aliases': [], 'from': 'retrieved writing'}],
+                      [], [], []])
+        seeds = ([{'name': n, 'aliases': [], 'from': 'LLM'} for n in ('Logarhythms', 'Chorallaries', 'Toons', 'Glee Club')], [])
+        queries = []
+        with patch.object(explore, 'seed_candidates', return_value=seeds), patch.object(explore, 'verify', side_effect=verify), \
+             patch.object(explore, 'extract_candidates', side_effect=lambda *a, **k: next(found)), \
+             patch.object(retrieval, 'hybrid', side_effect=lambda q, k=20, **kw: queries.append(q) or [len(queries)]), \
+             patch.object(retrieval, 'passages', side_effect=lambda ids, db=None: [{'id': i, 'text': 't'} for i in ids]):
+            kept, stats = explore.explore(question, 'key', log=lambda m: None)
+        self.assertEqual(sorted(c['name'] for c, _ in kept), ['Chorallaries', 'Logarhythms', 'Muses', 'Techiya', 'Toons'])
+        self.assertTrue(any(q.startswith('Logarhythms ') for q in queries))          # a verified answer became a lead
+        self.assertEqual(stats['outcomes'], {'supported': 5, 'contradicted': 1})
+
+    def test_network_errors_are_retries_not_rejections(self):
+        import explore
+        with patch.object(explore, '_evidence_passages', return_value=[{'source': 'student writing', 'text': 'x',
+                                                                         'passage': {'id': 1, 'source': 'thetech', 'url': 'u', 'title': '', 'date': ''}}]), \
+             patch.object(judge, 'call', side_effect=OSError('timeout')), patch.object(judge, 'corpus_snippets', return_value=([], {})):
+            self.assertEqual(explore.verify({'prompt': 'Name x.', 'area': ''}, {'name': 'X', 'aliases': []}, 'k')['status'], 'retry')
+
+
+class WordingTests(unittest.TestCase):
+    def test_only_short_concrete_categories_are_proposed(self):
+        import patterns
+        self.assertTrue(patterns.good_wording('Name an MIT a cappella group.'))
+        self.assertTrue(patterns.good_wording('Name a Boston MBTA subway line.'))
+        for bad in ('Name common strategies MIT students use to manage time in programming classes.',
+                    'Name notable faculty members at MIT.', 'Name challenges of double majoring.',
+                    'Name MIT student resources or platforms that help with course selection, syllabus access, or evaluations.'):
+            self.assertFalse(patterns.good_wording(bad), bad)
+
+
+class SameThingTests(unittest.TestCase):
+    def test_parentheticals_become_aliases_and_certain_duplicates_merge(self):
+        import discover
+        self.assertEqual(discover.split_parenthetical({'name': 'Office of Minority Education (OME)', 'aliases': []}),
+                         {'name': 'Office of Minority Education', 'aliases': ['OME']})
+        kept = [({'name': 'Maseeh', 'aliases': []}, {'valid': 0.8}), ({'name': 'Howard Dining Hall', 'aliases': []}, {'valid': 0.9}),
+                ({'name': 'Baker', 'aliases': []}, {'valid': 0.9})]
+        with patch.object(propose_questions, 'ask', return_value={'groups': [{'same': [1, 2], 'keep': 1}, {'same': [3], 'keep': 3}]}), \
+             patch.object(discover, 'plausibly_same', return_value=True):
+            out = discover.merge_same({'prompt': 'Name an MIT dining hall.'}, kept, log=lambda m: None)
+        self.assertEqual(sorted((c['name'], tuple(c['aliases']), chk['valid']) for c, chk in out),
+                         [('Baker', (), 0.9), ('Maseeh', ('Howard Dining Hall',), 0.9)])
+        many = [({'name': n, 'aliases': []}, {'valid': 0.9}) for n in ('Baker', 'Simmons', 'McCormick', 'Next')]
+        with patch.object(propose_questions, 'ask', return_value={'groups': [{'same': [1, 2, 3, 4], 'keep': 1}]}):
+            self.assertEqual(len(discover.merge_same({'prompt': 'x'}, many, log=lambda m: None)), 4)     # too big: refused
+        with patch.object(retrieval, 'keyword', return_value=[]):
+            self.assertTrue(discover.plausibly_same('TSR2', 'Talented Scholars Resource Room'))
+            self.assertTrue(discover.plausibly_same('Roxy’s / A4CADE', 'Roxy’s Grilled Cheese'))
+            self.assertFalse(discover.plausibly_same('Baker', 'Simmons'))
+
+
+class EverydayQuotaTests(unittest.TestCase):
+    def test_everyday_quota_comes_before_topic_spread_but_one_topic_never_takes_over(self):
+        def spec(i, group, depth):
+            return families.Spec(id=f'disc:{group}{i}', family='lore', category='', prompt=f'Name {group} thing {i}.',
+                                 source_title='', source_url='https://mitadmissions.org/', method='signal', scoring='', coverage='',
+                                 entries=[families.Entry(key=f'{group}{i}:{n}', aliases=[f'{group}{i} answer {n}'], url='https://mitadmissions.org/')
+                                          for n in range(7)], depth=depth, group=group)
+        everyday = [spec(i, 'disc:food', 'everyday') for i in range(4)] + [spec(i, 'disc:campus', 'everyday') for i in range(2)]
+        deep = [spec(i, f'disc:deep{i}', 'deep') for i in range(4)]
+        with patch.object(gen.quality, 'verdict', lambda spec, data=None: True):
+            pack = gen.build_pack(dt.date(2026, 12, 20), src=object(), history=[], stats={}, extra_aliases={},
+                                  log=lambda m: None, specs={'lore': everyday + deep}, dry_run=True)
+        groups = collections.Counter(q['group'] for q in pack['questions'] if q['depth'] == 'everyday')
+        self.assertEqual(sum(groups.values()), 5)                       # the quota is met: 3 food + 2 campus
+        self.assertLessEqual(max(groups.values()), 3)
+
+
+class VerifierTests(unittest.TestCase):
+    """Search-first verification: valid only with every criterion supported by cited evidence; cached per question."""
+
+    def setUp(self):
+        import verifier
+        self.v = verifier
+        self.dir = tempfile.TemporaryDirectory()
+        self.db = verifier.connect(Path(self.dir.name) / 'v.sqlite')
+        self.patches = [patch.object(verifier, 'REVIEW', Path(self.dir.name) / 'review.jsonl'),
+                        patch.object(verifier, 'criteria', return_value=['It is a food truck.', 'It operates near MIT.'])]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.db.close()
+        self.dir.cleanup()
+
+    def reply(self, *verdicts, same=None, cite=(1,)):
+        return {'same_as_listed': same, 'familiarity': 'common', 'canonical_name': "Roxy's", 'reason': 'r',
+                'criteria': [{'criterion': f'c{i}', 'verdict': v, 'evidence': list(cite)} for i, v in enumerate(verdicts)]}
+
+    def test_valid_needs_every_criterion_supported_with_citations(self):
+        ev = [{'source': 'The Tech', 'url': 'u', 'title': 't', 'text': "Roxy's started off as a food truck"}]
+        crit = ['a', 'b']
+        with patch.object(propose_questions, 'ask', return_value=self.reply('supported', 'supported')):
+            r = self.v.adjudicate({'prompt': 'q'}, crit, "Roxy's", ev)
+        self.assertEqual((r['overall'], r['sources']), ('VALID', [{'source': 'The Tech', 'url': 'u', 'title': 't'}]))
+        with patch.object(propose_questions, 'ask', return_value=self.reply('supported', 'supported', cite=())):
+            self.assertEqual(self.v.adjudicate({'prompt': 'q'}, crit, 'x', ev)['overall'], 'INSUFFICIENT')   # no citation
+        with patch.object(propose_questions, 'ask', return_value=self.reply('supported', 'contradicted')):
+            self.assertEqual(self.v.adjudicate({'prompt': 'q'}, crit, 'x', ev)['overall'], 'INVALID')
+        with patch.object(propose_questions, 'ask', return_value=self.reply('supported', same=2)):
+            r = self.v.adjudicate({'prompt': 'q'}, crit, 'Tosci', ev, ['Clover', 'Toscanini’s'])
+        self.assertEqual((r['overall'], r['listed']), ('LISTED', 1))
+
+    def test_web_only_when_our_evidence_is_insufficient_and_verdicts_are_cached(self):
+        calls = []
+        local = [{'source': 'The Tech', 'url': 'u', 'title': 't', 'text': 'x'}]
+        def adjudicate(q, crit, answer, evidence, listed=()):
+            calls.append(len(evidence))
+            return {'overall': 'INSUFFICIENT' if len(evidence) == 1 else 'VALID', 'familiarity': 'rare', 'name': answer, 'sources': []}
+        q = {'id': 'disc:trucks', 'prompt': 'Name a food truck that serves MIT students.'}
+        with patch.object(self.v, 'local_evidence', return_value=local), patch.object(self.v, 'adjudicate', side_effect=adjudicate), \
+             patch.object(self.v, 'web_search', return_value=[{'source': 'web', 'url': 'w', 'title': 'w', 'text': 'y'}]):
+            r = self.v.decide(q, "Roxy's", db=self.db)
+            again = self.v.decide(q, "roxys", db=self.db)        # same entity key: cached, no new search
+        self.assertEqual((r['overall'], r['tier'], r['basis']), ('VALID', 'SENIOR', 'web search'))
+        self.assertEqual(calls, [1, 2])
+        self.assertTrue(again['cached'])
+
+    def test_the_local_pass_never_searches_or_saves_an_unsettled_answer(self):
+        q = {'id': 'disc:trucks2', 'prompt': 'Name a food truck that serves MIT students.'}
+        with patch.object(self.v, 'local_evidence', return_value=[]), patch.object(self.v, 'web_search') as web:
+            r = self.v.decide(q, 'Bon Me', db=self.db, web=False)
+        self.assertEqual((r['overall'], web.call_count), ('INSUFFICIENT', 0))
+        self.assertIsNone(self.db.execute('SELECT * FROM verdicts').fetchone())   # a player still gets the web search
+
+    def test_precheck_fully_checks_each_guess_within_the_budget(self):
+        seen = []
+        def decide(question, name, listed=(), web=True):
+            seen.append((name, web))
+            return {'overall': 'INVALID' if name == 'Dunkin' else 'VALID'}
+        with patch.object(self.v, 'decide', side_effect=decide):
+            counts = self.v.precheck({'prompt': 'q'}, ["Roxy's", 'Dunkin', 'Bon Me'])
+        self.assertEqual((counts, sorted(seen)), ({'VALID': 2, 'INVALID': 1}, [('Bon Me', True), ('Dunkin', True), ("Roxy's", True)]))
+        with patch.object(self.v, 'decide', side_effect=decide), patch.object(propose_questions, 'spent_openai', return_value=(5.0, 5.0)):
+            self.assertEqual(self.v.precheck({'prompt': 'q'}, ['A', 'B'], dollars=0.0), {'SKIPPED': 2})   # nothing left tonight
+
+    def test_the_judge_prechecks_each_question_once_and_never_private_ones(self):
+        import verifier
+        private = dict(DINING, id='players:people:club-x', prompt='Name a member of Club X.')
+        pack = {'id': 'p', 'questions': [DINING, private]}
+        guessed = []
+        with patch.object(verifier, 'enabled', return_value=True), \
+             patch.object(judge, 'PRECHECKED', Path(self.dir.name) / 'prechecked.json'), \
+             patch.object(verifier, 'likely_guesses', return_value=['McCormick', 'Harvard Yard', 'Anna’s Taqueria']), \
+             patch.object(verifier, 'precheck', side_effect=lambda q, g, *a, **k: guessed.append((q['id'], g)) or {'VALID': 1}):
+            self.assertEqual(judge.precheck(pack, log=lambda m: None, dollars=1), 1)
+            self.assertEqual(judge.precheck(pack, log=lambda m: None, dollars=1), 0)    # done already
+        self.assertEqual(guessed, [('campus:food', ['Harvard Yard', 'Anna’s Taqueria'])])   # McCormick is listed
+
+    def test_tavily_stops_hard_at_its_daily_dollars(self):
+        q = {'prompt': 'Name a food truck that serves MIT students.'}
+        searched = []
+        with patch.object(self.v, 'provider', return_value='tavily'), patch.object(self.v, 'tavily_cap', return_value=0.02), \
+             patch.object(self.v, 'SPEND_DB', Path(self.dir.name) / 'spend.sqlite'), \
+             patch.object(self.v, 'connect', return_value=self.db), \
+             patch.object(self.v, 'web_search', side_effect=lambda query, name: searched.append(name) or []):
+            got = [self.v.web_evidence(q, name, self.db)[1] for name in ('A', 'B', 'C')]
+            self.assertEqual(self.v.provider_spent('tavily'), (2, 0.016))
+        self.assertEqual((got, searched), (['searched', 'searched', 'search cap reached'], ['A', 'B']))   # 2 x 0.8 cents fit in 2
+
+    def test_the_daily_search_cap(self):
+        openai = patch.object(self.v, 'provider', return_value='openai')
+        openai.start()
+        self.addCleanup(openai.stop)
+        self.db.execute('INSERT INTO searches VALUES (?, ?)', (dt.date.today().isoformat(), self.v.SEARCHES_PER_DAY))
+        self.assertEqual(self.v.web_evidence({'prompt': 'Name x.'}, 'X', self.db), ([], 'search cap reached'))

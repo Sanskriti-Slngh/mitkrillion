@@ -36,12 +36,14 @@
     <div class="hud-stat hud-score"><span>SCORE</span><strong id="hudScore">0</strong></div>
   </header>
   <button id="howButton" class="menu-button" aria-label="How to play">☰</button>
+  <button id="soundButton" class="menu-button sound-button" aria-label="Sound: music and effects on (tap to change)" title="Sound">♫</button>
   <main class="game-screen"><section class="game-card" id="gameCard" aria-live="polite"></section></main>
   <aside class="side-board" id="sideBoard" hidden aria-label="Today's leaderboard"><div class="side-title">TODAY’S LEADERBOARD</div><ol class="board-list" id="boardList"></ol></aside>
   <form class="name-dock" id="nameDock" hidden><label for="playerName">WHAT SHOULD THE LEADERBOARD CALL YOU?</label><div class="name-row"><input id="playerName" maxlength="20" autocomplete="nickname" placeholder="your name" required><button type="submit">SAVE →</button></div><p class="name-note">Shown on the daily leaderboard. Saved in this browser for next time.</p></form>
   <footer><a href="https://commons.wikimedia.org/wiki/File:MIT_Killian_Court.jpg" target="_blank" rel="noopener">Campus vista based on Madcoverboy’s photo · CC BY-SA 3.0</a><span><a href="privacy.html">PRIVACY</a> · UNOFFICIAL · MADE FOR MIT, NOT RUN BY MIT</span></footer>
   <dialog id="playerDialog" class="player-dialog"><button class="close-dialog" id="closePlayer" aria-label="Close">×</button><div id="playerCard"></div></dialog>
   <dialog id="howDialog"><button class="close-dialog" id="closeDialog" aria-label="Close">×</button><h2>HOW TO PLAY</h2><p>Seven prompts a day. Same for everyone. Your beaver walks toward Killian Court as you earn points. A perfect 700 reaches the steps.</p><p>Think of an answer that fits. You have 25 seconds. Less obvious answers earn more points.</p><p>The most common answers score least. Rarer answers climb the ranks:</p><div class="tier-key"><span class="tier-gir">FROSH · 10</span><span class="tier-pset">SOPHOMORE · 30</span><span class="tier-ihtfp">JUNIOR · 60</span><span class="tier-hack">SENIOR · 85</span><span class="tier-brass">BRASS RAT · 100</span></div><p>Commonness comes from how often MIT students write about each answer and, as people play, from what players actually answer. Every question has exactly one Brass Rat: a rare answer that at least a few people know. Most questions are about everyday MIT life; a couple each day dig deeper. Close spellings or a distinctive word can be suggested for you to confirm; you can also try another answer while the clock runs.</p><button class="primary-button" id="gotIt">GOT IT</button></dialog>
+  <script src="sounds.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -155,6 +155,7 @@ def similar(a, b):
 # Topics that may appear more than once a day. Club questions each cover a different Engage category
 # (arts, cultural, club sports...), so two a day still differ; the LLM's club questions share the same two.
 TOPIC_LIMITS = {'clubs': 2}
+EVERYDAY_TOPIC_STEPS = (2, 3)   # how far one topic may repeat in a day to fill the everyday quota
 SAME_TOPIC = {'llm:clubs': 'clubs', 'llm:greek': 'greek', 'llm:hacks': 'hacks'}   # LLM questions share their source's limit
 
 
@@ -256,8 +257,13 @@ def build_pack(day, src=None, history=None, stats=None, extra_aliases=None, log=
         chosen_specs.append(spec)
         return True
 
-    # 1. Everyday questions, one per topic.
-    pick(everyday, EVERYDAY_PER_DAY, used_topics, try_add)
+    # 1. Everyday questions, one per topic; if that leaves the day short of EVERYDAY_PER_DAY, a second and then a
+    #    third from the same topic, before any deep question takes the slot (never more than 3 of one topic).
+    taken = pick(everyday, EVERYDAY_PER_DAY, used_topics, try_add)
+    for per_topic in EVERYDAY_TOPIC_STEPS:
+        if taken >= EVERYDAY_PER_DAY:
+            break
+        taken += pick(everyday, EVERYDAY_PER_DAY - taken, used_topics, try_add, per_topic=per_topic)
     # 3. Deep questions, each from a different family, families in a random order.
     order = sorted((f for f in families.FAMILIES if deep.get(f)), key=lambda f: order_key(deep[f][0]))   # best family first
     for family in order:

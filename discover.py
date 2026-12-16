@@ -153,6 +153,31 @@ def recent_excerpts(n=30, days=RECENT_DAYS, rng=None, width=260, docs=None):
     return out
 
 
+# ---- ideas about life near MIT: kinds of places in the neighborhoods students go to -----------------------
+# OpenStreetMap supplies real candidates for these, so they verify well ("Name a restaurant in Central Square"
+# found 58). A few are added each round, rotating, and the editor and reviewer still decide which are good.
+NEIGHBORHOODS = ('Central Square', 'Kendall Square', 'Harvard Square', 'Inman Square', 'Porter Square', 'Davis Square',
+                 'Union Square in Somerville', 'Back Bay', 'Beacon Hill', 'the North End', 'Chinatown', 'Fenway',
+                 'Allston', 'the Seaport', 'Cambridgeport', 'Coolidge Corner', 'Assembly Row', 'Jamaica Plain')
+PLACE_KINDS = ('restaurant', 'café', 'bar', 'bakery', 'ice cream shop', 'bookstore', 'pizza place', 'dessert spot',
+               'museum', 'park', 'music venue', 'movie theater', 'brunch spot', 'record store', 'thrift store')
+NEIGHBORHOOD_IDEAS = 6
+
+
+def neighborhood_ideas(tried, count=NEIGHBORHOOD_IDEAS):
+    """The next few untried "Name a KIND in NEIGHBORHOOD" ideas, in a fixed rotation that varies both."""
+    out = []
+    for i in range(len(NEIGHBORHOODS) * len(PLACE_KINDS)):
+        place = NEIGHBORHOODS[i % len(NEIGHBORHOODS)]
+        kind = PLACE_KINDS[(i // len(NEIGHBORHOODS) + i) % len(PLACE_KINDS)]
+        idea = f'Name {"an" if kind[0] in "aeiou" else "a"} {kind} in {place}.'
+        if idea not in tried and idea not in out:
+            out.append(idea)
+        if len(out) >= count:
+            break
+    return out
+
+
 def ideate(corpus, count=30, log=print):
     """New question ideas drawn from random excerpts of student writing (one LLM request)."""
     pq, provider, key = _llm()
@@ -183,7 +208,9 @@ SHARPEN = (
     'cannot be checked ("a recurring complaint", "something students do to procrastinate"), that need one narrow year '
     'or detail, or that use administrative wording. For each kept idea give: prompt (starts with "Name", plain '
     'student language, ends with a period); what_counts (2-3 sentences: the real-world rule a judge uses for ANY '
-    'typed answer, settling edge cases such as current vs former, on vs near campus, official vs nickname; never '
+    'typed answer, settling edge cases such as current vs former, on vs near campus, official vs nickname; places, '
+    'businesses, residences, clubs and teams count only if they still exist today, unless the prompt asks about '
+    'former ones; never '
     'require a particular list or website; state no fact you are unsure of); phrases (3-6 short phrases MIT students '
     'would write when talking about this, used to search their writing, e.g. "free food", "late night", "p set"; '
     'lowercase words for the activity or topic, NEVER names of answers, places, groups or classes: for "Name a '
@@ -247,13 +274,18 @@ BRAINSTORM = (
     'first to deep cuts few would know. Use the excerpts of student writing for MIT-specific answers, and what you '
     'know. Each answer is one specific thing (not a category), with its official name first and then the names '
     'students actually use (abbreviations, nicknames). Only list answers you believe satisfy the rule; they will be '
-    'checked against evidence.')
+    'checked against evidence. Only list things you know really exist under that name: never invent a plausible name '
+    '("MIT Homework Help Club", "Course 14 Tutoring") to make the list longer. A short list of real answers is better.')
 
 
-def brainstorm(question, corpus, log=print):
-    """[{"name", "aliases"}] candidates for a sharpened question (one LLM request)."""
+def brainstorm(question, corpus, log=print, passages=None):
+    """[{"name", "aliases"}] candidates for a sharpened question (one LLM request). passages: retrieved passages
+    to read (explore.py); otherwise excerpts found with the question's phrases."""
     pq, provider, key = _llm()
-    excerpts = corpus_excerpts(corpus, search_phrases(question, corpus), rng=random.Random(question['prompt'])) if corpus else []
+    if passages is not None:
+        excerpts = [p['text'][:500] for p in passages]
+    else:
+        excerpts = corpus_excerpts(corpus, search_phrases(question, corpus), rng=random.Random(question['prompt'])) if corpus else []
     reply = pq.ask([{'role': 'system', 'content': 'You know MIT very well. Reply with JSON only.'},
                     {'role': 'user', 'content': BRAINSTORM.format(n=MAX_CANDIDATES) + f'\n\nQuestion: {question["prompt"]}\n'
                      f'What counts: {question["what_counts"]}\n\nExcerpts of student writing:\n'
@@ -451,23 +483,27 @@ def player_ideas(played, count=10, log=print):
 
 
 def merge_candidates(*groups):
-    """One candidate per thing across sources: the first spelling wins (the brainstorm's official names come
-    first), the others become aliases."""
-    import judge
-    plain = lambda name: re.sub(r'^the ', '', judge.normalize(name))
-    out = []
+    """One candidate per entity across sources: names merge only when they resolve to the same entity key
+    ("Toscanini's" and "Toscanini’s", "The Middle East" and "Middle East"), or one's alias is the other's name.
+    No substring merging: "Simmons" and "Simmons Hall Dining" stay apart until evidence ties them. The first
+    spelling wins (the brainstorm's official names come first); the others become aliases."""
+    import knowledge
+    out, index = [], {}
     for group in groups:
-        for c in group:
-            key = plain(c['name'])
-            if not key:
+        for c in map(split_parenthetical, group):
+            keys = {knowledge.entity_key(c['name'])} | {knowledge.entity_key(a) for a in c['aliases']}
+            keys.discard('')
+            if not keys:
                 continue
-            same = next((o for o in out if plain(o['name']) == key or any(plain(a) == key for a in o['aliases'])
-                         or (len(key) >= 6 and (f' {key} ' in f' {plain(o["name"])} ' or f' {plain(o["name"])} ' in f' {key} '))), None)
-            if same:
+            same = next((index[k] for k in keys if k in index), None)
+            if same is not None:
                 same['aliases'] = list(dict.fromkeys(same['aliases'] + [c['name']] + c['aliases']))[:8]
                 same['from'] = ', '.join(dict.fromkeys(same.get('from', 'LLM').split(', ') + [c.get('from', 'LLM')]))
             else:
-                out.append(dict(c, aliases=list(c['aliases']), **{'from': c.get('from', 'LLM')}))
+                same = dict(c, aliases=list(c['aliases']), **{'from': c.get('from', 'LLM')})
+                out.append(same)
+            index.setdefault(knowledge.entity_key(c['name']), same)   # only names are looked up: a shared alias
+                                                                     # ("The Best Coffee Anywhere") never chains two things
     return out
 
 
@@ -631,6 +667,8 @@ def accepted(check):
     """Kept only if the evidence itself shows it fits: student writing that mentions it with the question's
     topic, or its own Wikipedia article, judged valid from that evidence alone."""
     import judge
+    if 'status' in check:                     # explore.py's verdict: supported / contradicted / insufficient / retry
+        return check['status'] == 'supported'
     return (check.get('valid') or 0) >= judge.VALID_MIN and bool(check.get('together') or check.get('wiki') or check.get('mapped'))
 
 
@@ -660,12 +698,95 @@ def dedupe(kept):
     return out
 
 
+SAME_THING = ('These answers were each verified for an MIT trivia question: "{prompt}". Some may name the same specific '
+              'thing in different ways (an abbreviation, a full name, an old or new name, a part used for the whole, e.g. '
+              '"Howard Dining Hall" is the dining hall in Maseeh Hall, "TSR2" is the "Talented Scholars Resource Room"). '
+              'Group the numbers of answers that are certainly the same thing; leave anything you are unsure of apart. '
+              'For each group give the number of the name most students would use.')
+
+
+def merge_same(question, kept, log=print):
+    """One LLM request: answers that name the same thing become one answer (the most familiar name, the others as
+    aliases; the best evidence kept). Only groups the model is certain of are merged."""
+    import propose_questions as pq
+    if len(kept) < 2:
+        return kept
+    listing = '\n'.join(f'{n}. {c["name"]}' + (f' (also: {", ".join(c["aliases"][:3])})' if c['aliases'] else '')
+                         for n, (c, _) in enumerate(kept, 1))
+    try:
+        reply = pq.ask([{'role': 'system', 'content': 'You know MIT well. Reply with JSON only.'},
+                        {'role': 'user', 'content': SAME_THING.format(prompt=question['prompt']) + '\n\n' + listing
+                         + '\n\nJSON: {"groups": [{"same": [1, 4], "keep": 4}]}'}])
+    except OSError as exc:
+        log(f'  (duplicate check skipped: {exc})')
+        return kept
+    drop, merged = set(), []
+    for g in reply.get('groups', []) if isinstance(reply, dict) else []:
+        try:
+            same = sorted({int(i) - 1 for i in g.get('same', []) if 1 <= int(i) <= len(kept)} - drop)
+            keep = int(g.get('keep', same[0] + 1)) - 1 if same else None
+        except (TypeError, ValueError):
+            continue
+        if len(same) < 2 or len(same) > 3 or keep not in same:
+            continue
+        if not all(plausibly_same(kept[keep][0]['name'], kept[i][0]['name']) for i in same if i != keep):
+            log('  not merged (no independent support): ' + ' = '.join(kept[i][0]['name'] for i in same))
+            continue
+        c, chk = kept[keep]
+        names = [kept[i][0]['name'] for i in same if i != keep] + [a for i in same for a in kept[i][0]['aliases']]
+        best = max((kept[i][1] for i in same), key=lambda x: x.get('valid') or 0)
+        merged.append((dict(c, aliases=list(dict.fromkeys(c['aliases'] + names))[:10]), dict(best)))
+        drop.update(same)
+        log(f'  merged as one answer: ' + ' = '.join(kept[i][0]['name'] for i in same))
+    return [pair for i, pair in enumerate(kept) if i not in drop] + merged
+
+
+GENERIC_NAME_WORDS = {'the', 'mit', 'hall', 'house', 'dining', 'center', 'centre', 'room', 'program', 'club', 'chapter',
+                      'tutoring', 'group', 'resource', 'resources', 'restaurant', 'cafe', 'café', 'office', 'of', 'and',
+                      'at', 's', 'society', 'association', 'student', 'students', 'lounge', 'building', 'shop', 'bar'}
+
+
+def plausibly_same(a, b, corpus=None):
+    """Independent support that two names are one thing: a shared distinctive word ("HKN", "Roxy's"), one is the
+    other's initials ("TSR2" / "Talented Scholars Resource Room"), or student writing names both within a sentence."""
+    import knowledge
+    wa = [w for w in knowledge.entity_key(a).split() if w not in GENERIC_NAME_WORDS]
+    wb = [w for w in knowledge.entity_key(b).split() if w not in GENERIC_NAME_WORDS]
+    if set(wa) & set(wb):
+        return True
+    letters = lambda w: re.sub(r'[^a-z]', '', ' '.join(w))
+    initials = lambda w: ''.join(x[0] for x in w if x)
+    full_a, full_b = knowledge.entity_key(a).split(), knowledge.entity_key(b).split()
+    for short, long in ((wa, full_b), (wb, full_a)):          # initials come from the whole name ("Resource Room")
+        if len(short) == 1 and len(letters(short)) >= 2 and initials(long).startswith(letters(short)):
+            return True
+    try:
+        import retrieval
+        both = set(retrieval.keyword(a, 200, phrase=True)) & set(retrieval.keyword(b, 200, phrase=True))
+        for p in retrieval.passages(sorted(both)[:20]):
+            t = knowledge.normalize(p['text'])
+            ia, ib = t.find(knowledge.normalize(a)), t.find(knowledge.normalize(b))
+            if ia >= 0 and ib >= 0 and abs(ia - ib) <= 120:
+                return True
+    except Exception:  # noqa: BLE001 - no index: the lexical checks decide
+        pass
+    return False
+
+
+def split_parenthetical(candidate):
+    """"Office of Minority Education (OME)" -> name "Office of Minority Education", alias "OME"."""
+    m = re.match(r'^(.*?)\s*\(([^)]{1,40})\)\s*$', candidate['name'])
+    if not m or not m.group(1).strip():
+        return candidate
+    return dict(candidate, name=m.group(1).strip(), aliases=list(dict.fromkeys([m.group(2).strip()] + candidate['aliases'])))
+
+
 def verification_record(check, today=None):
     """An answer's audit trail: the passage(s) it was accepted on, where they are, how sure the judge was,
     when, and by which version of the check. Its url is the actual post, article or Wikipedia page."""
     evidence = [e for e in check.get('evidence', []) if e.get('evidence_text')][:3]
     return {'url': next((e['source_url'] for e in evidence if e.get('source_url')), ''), 'valid': round(check['valid'], 2),
-            'verification': {'status': 'supported' if accepted(check) else 'unsupported',
+            'verification': {'status': 'supported' if accepted(check) else check.get('status', 'unsupported'),
                              'confidence': round(check['valid'], 2),
                              'method': ', '.join(m for m, used in (('student writing', check.get('together')),
                                                                   ('OpenStreetMap', check.get('mapped')),
@@ -675,7 +796,16 @@ def verification_record(check, today=None):
 
 
 def discover_one(question, corpus, liquid_key, log=print):
-    """Answers for one sharpened question, verified; returns the saved question or None."""
+    """Answers for one sharpened question, verified; returns the saved question or None. With the passage index
+    (retrieval.py), answers are explored iteratively (explore.py); without it, one pass over the old sources."""
+    import explore
+    if explore.ready():
+        kept, stats = explore.explore(question, liquid_key, log=log)
+        kept = merge_same(question, dedupe(kept), log=log)
+        log(f'  {question["prompt"]}  {len(kept)} answers supported after {stats["rounds"]} rounds '
+            f'({stats["checked"]} checked: {stats["outcomes"]}; found by {stats["found_by"]})')
+        question = dict(question, explore=stats)
+        return _saved(question, kept, corpus) if len(kept) >= MIN_ANSWERS else None
     found_in_places, nearby_places = place_candidates(question)
     candidates = merge_candidates(brainstorm(question, corpus, log), found_in_places,
                                   writing_candidates(question, corpus), player_candidates(question['prompt']))
@@ -689,6 +819,11 @@ def discover_one(question, corpus, liquid_key, log=print):
     log(f'  {question["prompt"]}  {len(kept)} of {len(candidates)} answers verified' + (f' ({errors} could not be checked)' if errors else ''))
     if len(kept) < MIN_ANSWERS:
         return None
+    return _saved(question, kept, corpus)
+
+
+def _saved(question, kept, corpus):
+    """The question as stored in discovered.json, each answer with its verification record."""
     qid = 'disc:' + _slug(question['prompt'])
     entries = []
     for c, chk in kept:
@@ -700,6 +835,7 @@ def discover_one(question, corpus, liquid_key, log=print):
             'phrases': question.get('phrases', []), 'area': question.get('area', ''),
             'place_tags': question.get('place_tags', []), 'radius': question.get('radius'),
             'family': FAMILY_OF_TOPIC.get(question['topic'], 'lore'), 'idea': question['idea'],
+            'origin': question.get('origin', ''), 'explore': question.get('explore'),
             'made': dt.date.today().isoformat(), 'answers': entries}
 
 
@@ -724,11 +860,51 @@ def status(row):
     return REJECTED if row.get('keep') is False else PROPOSED
 
 
+# Starting priorities for ideas that do not come from the frontier (patterns.py scores those itself).
+ORIGIN_PRIORITY = {'owner list': 0.75, 'player answers': 0.6, 'reviewer examples': 0.5, 'neighborhoods': 0.5,
+                   'student writing': 0.45, 'given': 0.7}
+
+
 def queue(tried):
-    """Ideas waiting for answers, oldest first (temporary failures after fresh ones of the same day)."""
-    waiting = [(row.get('since', ''), row.get('status') == RETRY, idea) for idea, row in tried.items()
+    """Ideas waiting for answers: highest priority first, then oldest; temporary failures after fresh ones."""
+    waiting = [(-(row.get('priority') or ORIGIN_PRIORITY.get(row.get('origin'), 0.5)), row.get('status') == RETRY,
+                row.get('since', ''), idea) for idea, row in tried.items()
                if status(row) in (QUEUED, RETRY) and row.get('prompt')]
     return [idea for *_, idea in sorted(waiting)]
+
+
+def published_prompts():
+    """Prompts of every published pack (for novelty checks)."""
+    out = []
+    for path in (ROOT / 'data' / 'packs-v2').glob('*.json'):
+        try:
+            out += [q['prompt'] for q in json.loads(path.read_text(encoding='utf-8'))['questions']]
+        except (OSError, ValueError, KeyError):
+            continue
+    return out
+
+
+def frontier_ideas(saved, tried, log=print):
+    """Ideas from the knowledge layer (patterns.py), once topic clusters exist; else [] (the old ideation runs)."""
+    try:
+        import knowledge
+        import patterns
+        if not knowledge.stats()['labelled']:
+            return []
+        existing = [q['prompt'] for q in saved] + [r['prompt'] for r in tried.values() if r.get('prompt')] + published_prompts()
+        answers = [{knowledge.entity_key(a['name']) for a in q['answers']} for q in saved]
+        ideas = patterns.propose(existing, answers, log=log)
+        # Vary questions that worked (narrower, broader, related), five not yet expanded each round.
+        todo = [q for q in saved if not q.get('expanded')][:5]
+        if todo:
+            ideas += patterns.prioritize(patterns.expand(todo, log=log), existing, answers)
+            for q in todo:
+                q['expanded'] = dt.date.today().isoformat()
+            _save(SAVED, saved)
+        return sorted(ideas, key=lambda i: -i['priority'])
+    except Exception as exc:  # noqa: BLE001 - discovery goes on with the other idea sources
+        log(f'Frontier unavailable: {type(exc).__name__}: {exc}')
+        return []
 
 
 def run(ideas=None, max_questions=None, log=print, budget_dollars=None):
@@ -758,14 +934,17 @@ def run(ideas=None, max_questions=None, log=print, budget_dollars=None):
     # 1. New ideas, only when the queue cannot fill this run. Recorded before sharpening, so a crash loses none.
     if ideas is not None or len(queue(tried)) < wanted:
         if ideas is not None:
-            fresh = [(i, 'given') for i in ideas]
+            fresh = [{'idea': i, 'origin': 'given'} for i in ideas]
         else:
-            fresh = ([(i, 'owner list') for i in owner_ideas()] + [(i, 'reviewer examples') for i in REVIEW_IDEAS]
-                     + [(i, 'student writing') for i in ideate(corpus, log=log)]
-                     + [(i, 'player answers') for i in player_ideas(played_questions(), log=log)])
-        for idea, origin in fresh:
-            if idea not in tried:
-                tried[idea] = {'status': PROPOSED, 'since': today, 'origin': origin}
+            frontier = frontier_ideas(saved, tried, log)
+            fresh = ([{'idea': i, 'origin': 'owner list'} for i in owner_ideas()]
+                     + [{'idea': i, 'origin': 'reviewer examples'} for i in REVIEW_IDEAS] + frontier
+                     + ([] if frontier else [{'idea': i, 'origin': 'student writing'} for i in ideate(corpus, log=log)])
+                     + [{'idea': i, 'origin': 'neighborhoods'} for i in neighborhood_ideas(tried)]
+                     + [{'idea': i, 'origin': 'player answers'} for i in player_ideas(played_questions(), log=log)])
+        for item in fresh:
+            if item['idea'] not in tried:
+                tried[item['idea']] = dict({k: v for k, v in item.items() if k != 'idea'}, status=PROPOSED, since=today)
         _save(TRIED, tried)
     # 2. Sharpen whatever is still only proposed.
     proposed = [i for i, row in tried.items() if row['status'] == PROPOSED]
@@ -802,8 +981,8 @@ def run(ideas=None, max_questions=None, log=print, budget_dollars=None):
             row.update(status=REJECTED, reason='the game already has this question')
             _save(TRIED, tried)
             continue
-        question = dict({k: row.get(k) for k in ('prompt', 'what_counts', 'phrases', 'topic', 'area', 'place_tags', 'radius')},
-                        idea=idea)
+        question = dict({k: row.get(k) for k in ('prompt', 'what_counts', 'phrases', 'topic', 'area', 'place_tags', 'radius',
+                                                 'origin')}, idea=idea, seeds=row.get('seeds') or [])
         try:
             found = discover_one(question, corpus, liquid_key, log)
         except (OSError, ValueError) as exc:
@@ -820,6 +999,11 @@ def run(ideas=None, max_questions=None, log=print, budget_dollars=None):
         if found:
             saved = [q for q in _load(SAVED, []) if q['id'] != found['id']] + [found]
             _save(SAVED, saved)
+            try:
+                import knowledge
+                knowledge.record_verified(found, found['answers'])     # verified answers feed the knowledge layer
+            except Exception as exc:  # noqa: BLE001
+                log(f'  (knowledge not updated: {exc})')
             existing.append(found['prompt'])
             rules = judge._load_rules()
             rules[found['id']] = {'prompt': found['prompt'], 'text': found['what_counts']}
@@ -888,6 +1072,96 @@ def reverify(question_id, log=print, phrases=None, settings=None):
     return good, bad
 
 
+def fill(days=7, rounds=12, per_round=10, log=print):
+    """Discover, review and measure until `days` days of full packs are ready (or `rounds` rounds have run).
+    Returns [(round, questions saved, questions passing, days ready, OpenAI dollars today)]."""
+    import families
+    import generate_daily as gen
+    import propose_questions as pq
+    import quality
+    from sources import Sources
+    src = Sources()
+    history = []
+    for n in range(rounds + 1):
+        specs = families.all_specs(src, dt.date.today(), log=lambda m: None)
+        flat = [s for ss in specs.values() for s in ss]
+        quality.review(flat, log=log)                         # new ones are reviewed before they count
+        reviews = quality._load()
+        passing = sum(1 for s in flat if quality.verdict(s, reviews))
+        everyday = sum(1 for s in flat if quality.verdict(s, reviews) and quality.depth(s, reviews) == 'everyday')
+        good, _ = gen.runway(dt.date.today(), days, src=src, specs=specs, log=lambda m: None)
+        history.append((n, len(flat), passing, good, round(pq.spent_openai()[0], 3)))
+        log(f'== after round {n}: {len(flat)} questions, {passing} pass ({everyday} everyday), {good} of {days} days ready, '
+            f'OpenAI today ${pq.spent_openai()[0]:.2f}')
+        if good >= days or n == rounds:
+            break
+        run(max_questions=per_round, log=log)
+    return history
+
+
+
+# ---- answers that no longer exist -------------------------------------------------------------------------------
+CLOSED = ROOT / 'data' / 'proposals' / 'closed-answers.json'
+CLOSED_FLAG = ('These are answers to an MIT trivia question. Does the question ask about things that exist today (a '
+               'place, business, residence, club, team or service players could visit, live in or join), rather than '
+               'people, history, inventions or former things? If so, list the answers that you are confident have '
+               'closed, been demolished, been dissolved or no longer exist under that name. Only ones you are sure '
+               'of; an unfamiliar name is not closed.')
+STILL = 'It still exists or operates today.'
+
+
+def current_only(budget_dollars=1.0, ids=None, log=print):
+    """Take answers that closed (Senior House, a café that shut) off the saved lists. One model call per question
+    flags the answers it believes closed; an answer is removed only when evidence (a web search) shows it closed;
+    not finding evidence is no reason. Removed answers are kept in data/proposals/closed-answers.json.
+    Returns the number removed."""
+    import propose_questions as pq
+    import verifier
+    saved = _load(SAVED, [])
+    closed = _load(CLOSED, {})
+    start, removed = pq.spent_openai()[0], 0
+    for q in saved:
+        if (ids and q['id'] not in ids) or (q.get('checked_current') == dt.date.today().isoformat()):
+            continue
+        if pq.spent_openai()[0] - start > budget_dollars:
+            log(f'Stopped: ${budget_dollars:.2f} spent')
+            break
+        names = [a['name'] for a in q['answers']]
+        try:
+            reply = pq.ask([{'role': 'system', 'content': 'Reply with JSON only.'},
+                            {'role': 'user', 'content': CLOSED_FLAG + f'\n\nQuestion: {q["prompt"]}\nAnswers: '
+                             + '; '.join(names) + '\n\nJSON: {"about_today": true, "closed": ["..."]}'}],
+                           pq.api_key('openai'), model=verifier.model(), provider='openai', effort='low')
+        except OSError as exc:
+            log(f'  {q["prompt"]}: {exc}')
+            continue
+        flagged = [n for n in (reply.get('closed') or []) if n in names] if reply.get('about_today') else []
+        gone = []
+        for name in flagged:
+            topic = re.sub(r'^Name (?:an?|the|one|some) ', '', q['prompt']).rstrip('.')
+            try:
+                web = verifier.web_search(f'Is "{name}" ({topic}) still open or operating today, or has it closed?', name)
+                verdict = verifier.adjudicate(q, [STILL], name, web)
+            except Exception as exc:  # noqa: BLE001 - kept: no evidence it closed
+                log(f'  {name}: check failed ({type(exc).__name__})')
+                continue
+            if verdict['overall'] == 'INVALID':          # the evidence shows it closed
+                gone.append(name)
+                closed.setdefault(q['id'], {})[name] = {'reason': verdict.get('reason', ''), 'sources': verdict.get('sources', []),
+                                                        'at': dt.date.today().isoformat()}
+        if flagged:
+            log(f'{q["prompt"]}  flagged {flagged} -> removed {gone or "none"}')
+        if gone and len(q['answers']) - len(gone) >= MIN_ANSWERS:
+            q['answers'] = [a for a in q['answers'] if a['name'] not in gone]
+            removed += len(gone)
+        elif gone:
+            log(f'  kept: removing them would leave fewer than {MIN_ANSWERS} answers')
+        q['checked_current'] = dt.date.today().isoformat()
+        _save(SAVED, saved)
+        _save(CLOSED, closed)
+    log(f'Removed {removed} closed answers; ${pq.spent_openai()[0] - start:.2f}')
+    return removed
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--run', action='store_true')
@@ -896,8 +1170,13 @@ def main():
     parser.add_argument('--budget', type=float, default=2.0, help='stop at about this many dollars (OpenAI)')
     parser.add_argument('--reverify', metavar='ID', nargs='+', help='check a saved question\'s answers again ("all" for every one)')
     parser.add_argument('--queue', action='store_true', help='show the idea queue')
+    parser.add_argument('--current-only', action='store_true', help='take answers that closed off the saved lists')
+    parser.add_argument('--fill', type=int, metavar='DAYS', help='discover and review until DAYS days of packs are ready')
+    parser.add_argument('--rounds', type=int, default=12, help='with --fill: at most this many rounds')
     args = parser.parse_args()
-    if args.run:
+    if args.fill:
+        fill(args.fill, rounds=args.rounds, per_round=args.max or 10)
+    elif args.run:
         run(max_questions=args.max, budget_dollars=args.budget)
     elif args.reverify:
         saved = _load(SAVED, [])
@@ -909,6 +1188,8 @@ def main():
             q = next((q for q in saved if q['id'] == qid), {})
             row = found.get(q.get('prompt')) or {}
             reverify(qid, phrases=q.get('phrases') or row.get('phrases'), settings=row)
+    elif args.current_only:
+        current_only(budget_dollars=args.budget)
     elif args.queue:
         tried = _load(TRIED, {})
         counts = collections.Counter(status(r) for r in tried.values())

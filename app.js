@@ -46,9 +46,12 @@
     return { method: 'POST', headers: { 'Content-Type': 'application/json' },
              body: JSON.stringify(Object.assign({ date: today, packId: pack.id, playerId: player.id }, body)) };
   }
+  // A round as the browser keeps it: pending while an answer typed in it is still being checked on the server.
+  function toResult(r) { return { answer: r.answer, points: r.points, timedOut: r.timedOut, pending: Boolean(r.pending), checks: r.checks || [] }; }
   // The server's record of this player's game wins over what this browser remembered.
   function adopt(view) {
-    state.results = view.rounds.map(r => ({ answer: r.answer, points: r.points, timedOut: r.timedOut }));
+    state.checks = (view.current && view.current.checks) || [];
+    state.results = view.rounds.map(toResult);
     if (view.finished) {
       if (!['traveling', 'feedback'].includes(state.status) || state.results.length < 7) state.status = 'finished';
     } else if (view.current) {
@@ -130,32 +133,95 @@
     if (reply) { await syncGame(); if (state.status !== 'ready' && state.status !== 'feedback') { render(); return; } }
     showProblem(reply && reply.message, () => { render(); startQuestion(); });
   }
+  // Sound (sounds.js): effects for each answer, light music during the rounds, a fanfare at the end.
+  const sound = window.Sound || { correct() {}, wrong() {}, pending() {}, softWrong() {}, timeout() {}, tick() {}, celebrate() {}, first() {}, cheer() {}, music() {}, mode: () => 'off', cycle: () => 'off' };
+  const soundButton = document.getElementById('soundButton');
+  function showSoundMode() {
+    if (!soundButton) return;
+    const m = sound.mode();
+    soundButton.textContent = m === 'all' ? '♫' : m === 'effects' ? '♪' : '✕';
+    if (soundButton.classList) soundButton.classList.toggle('off', m === 'off');
+    if (soundButton.setAttribute) soundButton.setAttribute('aria-label', m === 'all' ? 'Sound: music and effects on (tap to change)' : m === 'effects' ? 'Sound: effects only (tap to change)' : 'Sound off (tap to change)');
+  }
+  if (soundButton) soundButton.onclick = () => { sound.cycle(); showSoundMode(); };
+  showSoundMode();
   function startClock() { state.status = 'playing'; state.endAt = state.roundEnd; save(); render(); }
-  async function submit(answer, timedOut = false) {
+  // Every answer gets a reply at once: on the list, known, or "pending" (checked on the server in the background while
+  // the clock keeps running; the player can keep guessing or move on). moveOn ends the round now.
+  async function submit(answer, timedOut = false, moveOn = false) {
     if (state.status !== 'playing' || busy) return;
     busy = true;
     const say = text => { const line = document.getElementById('answerMessage'); if (line) line.textContent = text; };
     let reply = null;
-    const slow = timedOut ? null : setTimeout(() => say('Checking that answer…'), 500);   // answers not on our lists are checked against sources
-    try { reply = await (await fetch('/api/round/answer', post({ index: state.results.length, text: answer.trim().slice(0, 100), timedOut, name: player.name }))).json(); }
+    try { reply = await (await fetch(moveOn ? '/api/round/next' : '/api/round/answer', post({ index: state.results.length, text: answer.trim().slice(0, 100), timedOut, name: player.name }))).json(); }
     catch { /* below */ }
-    clearTimeout(slow);
     busy = false;
     if (!reply) { say(timedOut ? 'Can’t reach the game server. Retrying…' : 'Can’t reach the game server. Submit again.'); return; }
     if (!reply.ok) { say(reply.message || 'Something went wrong. Try again.'); return; }
-    if (reply.status === 'miss') {
+    if (reply.status === 'pending') sound.pending();
+    else if (reply.status === 'miss') sound.wrong();
+    if (reply.status === 'miss' || reply.status === 'pending') {
+      state.checks = (reply.current && reply.current.checks) || state.checks || [];
+      showChecks();
       const input = document.getElementById('answer');
+      if (reply.status === 'pending') { input.value = ''; input.focus(); watch(); }
       if (reply.suggestion) {
         input.value = reply.suggestion;
         say(`Did you mean “${reply.suggestion}”? Submit again to confirm, or edit.`);
-      } else { say('We couldn’t confirm that answer. Try another one.'); input.select(); }
+      } else if (reply.status === 'miss') { say('We couldn’t confirm that answer. Try another one.'); input.select(); }
+      else say('');
       return;
     }
     clearInterval(ticker);
     if (reply.status === 'stale') { adopt(reply); render(); return; }
-    state.results = reply.rounds.map(r => ({ answer: r.answer, points: r.points, timedOut: r.timedOut }));
+    state.checks = [];
+    state.results = reply.rounds.map(toResult);
+    const won = state.results.at(-1);
+    if (won && won.points) sound.correct(won.points); else if (!(won && won.pending)) sound.timeout();
     state.prompt = null;
     state.status = 'traveling'; state.endAt = Date.now() + travelDuration(state.results.at(-1).points); save(); render();
+    if (reply.pending) watch();
+  }
+  // What happened to the answers typed this round that were not on the list, shown quietly under the input.
+  function showChecks() {
+    const line = document.getElementById('checksLine');
+    const button = document.getElementById('moveOn');
+    const checks = state.checks || [];
+    if (line) line.innerHTML = checks.map(c => `<span class="check-${c.state}">${c.state === 'pending' ? '⋯' : c.state === 'accepted' || c.state === 'hit' ? '✓' : c.state === 'unresolved' ? '?' : '✗'} “${escapeHtml(c.text)}”${c.state === 'pending' ? ' checking' : c.state === 'unresolved' ? ' couldn’t be checked' : ''}</span>`).join(' ');
+    if (button) button.hidden = !checks.some(c => c.state === 'pending');
+  }
+  // While any answer is being checked, ask the server: every half second during a round (a check that comes back
+  // right ends the round, so it should show at once), every 1.5 seconds on the other screens.
+  let watcher = null, watchTicks = 0, asking = false;
+  function watch() {
+    if (watcher) return;
+    watcher = setInterval(async () => {
+      watchTicks++;
+      if (asking || (state.status !== 'playing' && watchTicks % 3)) return;
+      asking = true;
+      let view = null;
+      try { view = await (await fetch('/api/game?player=' + encodeURIComponent(player.id), { cache: 'no-store' })).json(); } catch { asking = false; return; }
+      asking = false;
+      if (!view || !view.ok || !Array.isArray(view.rounds)) return;
+      const before = JSON.stringify(state.results);
+      const roundEnded = view.rounds.length > state.results.length && state.status === 'playing';
+      const wasRejected = (state.checks || []).filter(c => c.state === 'rejected').length;
+      const totalBefore = state.results.reduce((sum, r) => sum + r.points, 0);
+      state.results = view.rounds.map(toResult);
+      state.checks = (view.current && view.current.checks) || [];
+      if (!view.pending) { clearInterval(watcher); watcher = null; }
+      if (roundEnded) {                         // an answer typed this round was just accepted: the round ends
+        sound.correct(state.results.at(-1).points);
+        clearInterval(ticker); state.prompt = null; state.checks = [];
+        state.status = 'traveling'; state.endAt = Date.now() + travelDuration(state.results.at(-1).points); save(); render();
+        return;
+      }
+      save();
+      if (state.status === 'playing' && (state.checks || []).filter(c => c.state === 'rejected').length > wasRejected) sound.softWrong();
+      if (state.results.reduce((sum, r) => sum + r.points, 0) > totalBefore && state.status !== 'playing') sound.correct(10);
+      if (state.status === 'playing') showChecks();
+      else if (JSON.stringify(state.results) !== before && (state.status === 'feedback' || state.status === 'finished')) render();
+    }, 500);
   }
   const nameDock = document.getElementById('nameDock');
   nameDock.onsubmit = event => {
@@ -165,6 +231,8 @@
   };
   function render() {
     clearInterval(ticker); updateHud();
+    sound.inGame = true;                       // music on every screen (it starts with the first click)
+    sound.music(true);
     nameDock.hidden = !(state.status === 'ready' && !player.name);
     document.getElementById('sideBoard').hidden = !(state.status === 'ready' || state.status === 'finished');
     const total = state.results.reduce((sum, result) => sum + result.points, 0);
@@ -182,14 +250,19 @@
     } else if (state.status === 'preview' || state.status === 'playing') {
       if (Date.now() >= state.endAt) { if (state.status === 'preview') startClock(); else submit('', true); return; }
       const playing = state.status === 'playing';
-      card.innerHTML = `<div class="question-screen"><div class="prompt-card"><div class="prompt-number">PROMPT ${state.results.length + 1} OF 7</div><h1>${escapeHtml(state.prompt || '')}</h1><p class="hint">▼ &nbsp; rarer answers score more &nbsp; ▼</p></div>${playing ? `<div class="answer-dock"><p class="answer-message" id="answerMessage" role="status"></p><form id="answerForm"><div class="timer" id="timer">25</div><div class="input-wrap"><label class="sr-only" for="answer">Your answer</label><input id="answer" placeholder="type one answer..." autocomplete="off" maxlength="100" required><div class="timer-track"><span id="timerBar"></span></div></div><button class="dive-button" type="submit">SUBMIT</button></form></div>` : `<div class="preview-note">get ready · the clock starts in <span id="previewTimer">3</span></div>`}</div>`;
+      card.innerHTML = `<div class="question-screen"><div class="prompt-card"><div class="prompt-number">PROMPT ${state.results.length + 1} OF 7</div><h1>${escapeHtml(state.prompt || '')}</h1><p class="hint">▼ &nbsp; rarer answers score more &nbsp; ▼</p></div>${playing ? `<div class="answer-dock"><p class="answer-message" id="answerMessage" role="status"></p><form id="answerForm"><div class="timer" id="timer">25</div><div class="input-wrap"><label class="sr-only" for="answer">Your answer</label><input id="answer" placeholder="type one answer..." autocomplete="off" maxlength="100" required><div class="timer-track"><span id="timerBar"></span></div></div><button class="dive-button" type="submit">SUBMIT</button></form><p class="answer-checks" id="checksLine" aria-live="polite"></p><button class="help-link move-on" id="moveOn" type="button" hidden>MOVE ON → (answers being checked still count)</button></div>` : `<div class="preview-note">get ready · the clock starts in <span id="previewTimer">3</span></div>`}</div>`;
       if (playing) {
         const input = document.getElementById('answer'); input.focus();
         input.addEventListener('input', () => { document.getElementById('answerMessage').textContent = ''; });
         document.getElementById('answerForm').onsubmit = event => { event.preventDefault(); if (Date.now() >= state.endAt) submit('', true); else if (input.value.trim()) submit(input.value); };
+        document.getElementById('moveOn').onclick = () => submit('', false, true);
+        showChecks();
+        if ((state.checks || []).some(c => c.state === 'pending')) watch();
       }
+      let lastTick = null;
       const tick = () => {
         const seconds = Math.max(0, Math.ceil((state.endAt - Date.now()) / 1000));
+        if (playing && seconds <= 5 && seconds > 0 && seconds !== lastTick) { lastTick = seconds; sound.tick(seconds); }
         if (playing) { document.getElementById('timer').textContent = seconds; document.getElementById('timerBar').style.width = `${Math.max(0, (state.endAt - Date.now()) / 25000 * 100)}%`; }
         else document.getElementById('previewTimer').textContent = seconds;
         if (!seconds) { if (playing) submit('', true); else startClock(); }
@@ -204,15 +277,18 @@
       const result = state.results.at(-1); const rank = tier(result.points);
       const level = ({none: 0, gir: 1, pset: 2, ihtfp: 3, hack: 4, brass: 5})[rank.key];
       const symbol = ({none: '○', gir: '●', pset: '◆', ihtfp: '✳', hack: '⌘', brass: '✦'})[rank.key];
-      card.innerHTML = `<div class="feedback-screen tier-${rank.key}"><div class="feedback-kicker">${result.points ? 'ANSWER RANK' : 'ROUND COMPLETE'}</div><div class="tier-symbol">${symbol}</div><h1>${rank.name}</h1><div class="tier-meter" aria-label="${level} of 5 rarity levels">${Array.from({length: 5}, (_, i) => `<i class="${i < level ? 'lit' : ''}"></i>`).join('')}</div><div class="feedback-answer">${result.timedOut ? '—' : `“${escapeHtml(result.answer)}”`}</div><div class="points">+${result.points} PTS <span class="steps-earned">· ${travelFor(result)} STEPS</span></div><p>${rank.text}</p><button class="primary-button next-button" id="nextButton">${state.results.length === 7 ? 'SEE RESULTS' : 'CONTINUE →'}</button></div>`;
+      const checking = result.pending ? `<p class="checking-note">${result.points ? 'Provisional: an earlier answer' : 'Your answer'} is still being checked. Points update when it’s done; keep going.</p>` : '';
+      card.innerHTML = `<div class="feedback-screen tier-${rank.key}"><div class="feedback-kicker">${result.pending ? 'CHECKING YOUR ANSWER' : result.points ? 'ANSWER RANK' : 'ROUND COMPLETE'}</div><div class="tier-symbol">${symbol}</div><h1>${rank.name}</h1><div class="tier-meter" aria-label="${level} of 5 rarity levels">${Array.from({length: 5}, (_, i) => `<i class="${i < level ? 'lit' : ''}"></i>`).join('')}</div><div class="feedback-answer">${result.timedOut ? (result.pending ? (result.checks || []).filter(c => c.state === 'pending').map(c => `“${escapeHtml(c.text)}” ⋯`).join(' ') : '—') : `“${escapeHtml(result.answer)}”`}</div><div class="points">+${result.points} PTS <span class="steps-earned">· ${travelFor(result)} STEPS</span></div><p>${result.pending ? '' : rank.text}</p>${checking}<button class="primary-button next-button" id="nextButton">${state.results.length === 7 ? 'SEE RESULTS' : 'CONTINUE →'}</button></div>`;
       document.getElementById('nextButton').onclick = () => { if (state.results.length === 7) { state.status = 'finished'; save(); render(); } else startQuestion(); };
     } else {
       renderResults(total);
     }
   }
+  let fanfared = false;
   function renderResults(total) {
+    if (!fanfared) { fanfared = true; sound.celebrate(total); }
     const colors = {brass:'#ffcb5b',hack:'#a77eff',ihtfp:'#ff5a79',pset:'#4bd9f3',gir:'#a4b7d2',none:'#4b5d78'};
-    card.innerHTML = `<div class="result-screen"><div class="results-header"><span class="results-logo">MIT KRILLION</span><span>CHALLENGE COMPLETE · ${displayDate.toUpperCase()}</span><button class="method-help" id="methodHelp" aria-label="How scoring works" aria-expanded="false">?</button></div><div class="result-score-row"><div class="result-total">${total}<small> / 700</small></div><div class="your-rank" id="yourRank"></div></div><div class="results-caption">YOUR SCORE · ${pack.kind === 'mit-sourced' ? 'MIT-SOURCED ANSWERS' : 'STARTER ANSWER BANK'}</div><p class="score-method" id="scoreMethod" hidden>${pack.kind === 'mit-sourced' ? 'The most common answers score least. Commonness comes from how often MIT students write about each answer and, as people play, from players’ answers; open a round to see the measure behind each answer.' : 'Starter answers use editorial estimates; the live sources were unavailable.'}</p><div class="result-section-title">THE CROWD <span>HOW TODAY’S PLAYERS SCORED</span></div><div class="rank-panel" id="rankPanel"><p class="rank-note">Loading today’s scores…</p></div><div class="result-section-title">THE LOG <span>7 PROMPTS · RARER = MORE POINTS</span></div><div class="score-chart">${state.results.map((r, i) => { const rank=tier(r.points); return `<div class="chart-column"><div class="chart-line" style="height:${Math.max(r.points, 3)}%;--tier-color:${colors[rank.key]}"><span>◆</span></div><small>${i+1}</small></div>`; }).join('')}</div>${player.token ? '' : profileSection()}<div class="result-section-title">THE ANSWERS <span>TAP A ROUND TO EXPLORE</span></div><div class="answer-list" id="answerList"></div><button class="primary-button share-button" id="shareButton">SHARE YOUR SCORE ↗</button><p class="edition">NEW CHALLENGE AT MIDNIGHT ET</p>${player.token ? profileSection(true) : ''}</div>`;
+    card.innerHTML = `<div class="result-screen"><div class="results-header"><span class="results-logo">MIT KRILLION</span><span>CHALLENGE COMPLETE · ${displayDate.toUpperCase()}</span><button class="method-help" id="methodHelp" aria-label="How scoring works" aria-expanded="false">?</button></div><div class="result-score-row"><div class="result-total">${total}<small> / 700</small></div>${state.results.some(r => r.pending) ? '<p class="checking-note" id="provisionalNote">Provisional: some answers are still being checked. The score updates on its own.</p>' : ''}<div class="your-rank" id="yourRank"></div></div><div class="results-caption">YOUR SCORE · ${pack.kind === 'mit-sourced' ? 'MIT-SOURCED ANSWERS' : 'STARTER ANSWER BANK'}</div><p class="score-method" id="scoreMethod" hidden>${pack.kind === 'mit-sourced' ? 'The most common answers score least. Commonness comes from how often MIT students write about each answer and, as people play, from players’ answers; open a round to see the measure behind each answer.' : 'Starter answers use editorial estimates; the live sources were unavailable.'}</p><div class="result-section-title">THE CROWD <span>HOW TODAY’S PLAYERS SCORED</span></div><div class="rank-panel" id="rankPanel"><p class="rank-note">Loading today’s scores…</p></div><div class="result-section-title">THE LOG <span>7 PROMPTS · RARER = MORE POINTS</span></div><div class="score-chart">${state.results.map((r, i) => { const rank=tier(r.points); return `<div class="chart-column"><div class="chart-line" style="height:${Math.max(r.points, 3)}%;--tier-color:${colors[rank.key]}"><span>◆</span></div><small>${i+1}</small></div>`; }).join('')}</div>${player.token ? '' : profileSection()}<div class="result-section-title">THE ANSWERS <span>TAP A ROUND TO EXPLORE</span></div><div class="answer-list" id="answerList"></div><button class="primary-button share-button" id="shareButton">SHARE YOUR SCORE ↗</button><p class="edition">NEW CHALLENGE AT MIDNIGHT ET</p>${player.token ? profileSection(true) : ''}</div>`;
     const help = document.getElementById('methodHelp');
     help.onclick = () => { const note = document.getElementById('scoreMethod'); note.hidden = !note.hidden; help.setAttribute('aria-expanded', String(!note.hidden)); help.classList.toggle('active', !note.hidden); };
     if (answersLoaded) renderAnswerList();
@@ -297,7 +373,7 @@
         const name = `${escapeHtml(r.name)}${r.you ? ' <small>(YOU)</small>' : ''}${r.badge ? `<em class="board-info">${escapeHtml(r.badge)}</em>` : ''}`;
         return `<li class="${r.you ? 'board-you' : ''}"><span class="board-rank">${r.rank}</span>${r.profile
           ? `<button class="board-name board-link" data-player="${i}" aria-label="See ${escapeHtml(r.name)}’s profile">${name}</button>`
-          : `<span class="board-name">${name}</span>`}<span class="board-score">${r.score}</span></li>`;
+          : `<span class="board-name">${name}</span>`}<span class="board-score"${r.provisional ? ' title="Provisional: answers still being checked"' : ''}>${r.score}${r.provisional ? '*' : ''}</span></li>`;
       }).join('');
       list.querySelectorAll('[data-player]').forEach(button => button.onclick = () => openPlayer(boardProfiles[Number(button.dataset.player)]));
     }
@@ -320,6 +396,7 @@
   }
   function reducedMotion() { return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches; }
   function thumbsUp() {
+    sound.cheer();
     if (reducedMotion() || !document.body.appendChild) return;
     const crawler = document.createElement('div');
     crawler.className = 'beaver-crawler';
@@ -329,6 +406,7 @@
     setTimeout(() => crawler.remove(), 5000);
   }
   function firstPlace() {
+    sound.first();
     const seat = document.getElementById('rankBeaver');
     const sit = () => { beaverSeated = true; const now = document.getElementById('rankBeaver'); if (now) now.className = 'rank-beaver seated'; };
     const spot = seat.getBoundingClientRect && seat.getBoundingClientRect();
@@ -581,4 +659,5 @@
   document.getElementById('gotIt').onclick = () => dialog.close();
   dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
   render();
+  if (state.results.some(r => r.pending) || (state.checks || []).some(c => c.state === 'pending')) watch();   // checks still running after a reload
 })();

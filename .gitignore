@@ -26,3 +26,4 @@ data/judge/
 # Rebuildable caches
 data/cache/
 data/corpus/
+data/index/

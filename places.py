@@ -54,10 +54,19 @@ def _cached(kind, key, days, fetch):
             return json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         pass
+    if getattr(OFFLINE, 'on', False):
+        raise NotCached(key)
     value = fetch()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
     return value
+
+
+class NotCached(LookupError):
+    """Asked for cached data only, and there is none."""
+
+
+OFFLINE = threading.local()           # OFFLINE.on: _cached never fetches (answer checks at submit time)
 
 
 def _get(url, data=None, timeout=30):

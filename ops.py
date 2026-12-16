@@ -40,6 +40,7 @@ TOP_UP_ROUNDS = 2        # LLM rounds per day when the supply is short (about 32
 POOLS_PER_ROUND = 8
 ALERT_HOURS = 6
 CORPUS_EVERY_DAYS = 7         # fetch new student writing this often
+KNOWLEDGE_PER_DAY = 80        # passages read into the knowledge layer every day, whatever the supply (~1 cent)
 PREPARE_HOUR = 18        # tomorrow's pack is built (and emailed) from 6 pm Eastern
 STATE = gen.ROOT / 'data' / 'ops' / 'state.json'
 EASTERN = ZoneInfo('America/New_York')
@@ -104,9 +105,27 @@ def write_rules(pack, log):
         judge.write_rules(pack, log=log)
     except Exception as exc:  # noqa: BLE001 - the judge then uses the source's own coverage note
         log(f'Answer rules not written: {exc}')
+    try:                                          # each question's checkable criteria, before anyone types an answer
+        import verifier
+        if verifier.enabled():
+            for q in pack['questions']:
+                if judge.judges(q):
+                    verifier.criteria(q)
+    except Exception as exc:  # noqa: BLE001 - written on the first check instead
+        log(f'Answer criteria not written: {exc}')
 
 
-def preview_text(pack, supply=None, judged=(), gaps=None):
+def _review_today():
+    try:
+        import verifier
+        today = dt.date.today().isoformat()
+        rows = [json.loads(l) for l in verifier.REVIEW.read_text(encoding='utf-8').splitlines() if l.strip()]
+        return [r for r in rows if r.get('at') == today]
+    except (OSError, ValueError, ImportError):
+        return []
+
+
+def preview_text(pack, supply=None, judged=(), gaps=None, metrics=None):
     """Tomorrow's questions, every answer by tier, for the owner to check; then the answers the judge
     accepted today, and how much of what players knew today's answer lists missed (gaps: answer_stats.incompleteness)."""
     day = dt.date.fromisoformat(pack['date'])
@@ -134,7 +153,22 @@ def preview_text(pack, supply=None, judged=(), gaps=None):
         for prompt, typed, verdict in judged:
             to = (f"= listed answer “{verdict.get('listedName')}” (a typo)" if verdict['kind'] == 'listed'
                   else f"new answer “{verdict.get('name')}”, {verdict.get('tier')}")
-            lines.append(f'  {prompt}  typed “{typed}” → {to}')
+            source = next((src.get('url') for src in verdict.get('sources') or [] if src.get('url')), '')
+            lines.append(f'  {prompt}  typed “{typed}” → {to}' + (f"  [{verdict.get('basis')}: {source}]" if verdict.get('basis') else ''))
+        lines.append('')
+    try:
+        import judging
+        stuck = [r for r in judging.failed(dt.date.today().isoformat())]
+    except Exception:  # noqa: BLE001 - the preview goes out anyway
+        stuck = []
+    if stuck:
+        lines += ['Answers whose check kept failing today (no points given, not called wrong; add one to its list to accept it):']
+        lines += [f'  question {i + 1} of {pack_id}: “{text}”' for i, text, pack_id in stuck[:30]]
+        lines.append('')
+    review = _review_today()
+    if review:
+        lines += ['Answers the judge could not settle (counted as misses; accept one by adding it to the list):']
+        lines += [f"  {r['question']}  “{r['answer']}”  ({r.get('basis', '')})" for r in review[:30]]
         lines.append('')
     if gaps:
         lines += ['How complete today’s answer lists were (correct answers players gave that were not listed):']
@@ -142,6 +176,23 @@ def preview_text(pack, supply=None, judged=(), gaps=None):
             lines.append(f"  {g['missing_share']:.0%} missing · {g['new_verified']} new of {g['listed'] + g['new_verified']} "
                          f"correct · {qid}")
         lines.append('')
+    if metrics:
+        import answer_stats
+        t = answer_stats.TARGETS
+        mark = lambda ok: 'ok' if ok else 'MISSED'
+        lines += ['How typed answers were decided today (targets in brackets):',
+                  f"  {metrics['answers']} answers: " + ', '.join(f'{k} {v}' for k, v in metrics['paths'].items()),
+                  f"  decided without a model call: {metrics['without_api']:.0%} [above {t['without_api']:.0%}: "
+                  f"{mark(metrics['without_api'] >= t['without_api'])}]",
+                  f"  needed a web search: {metrics['web']:.1%} [below {t['web']:.0%}: {mark(metrics['web'] <= t['web'])}]",
+                  f"  reply to a submitted answer: median {metrics['median_ms']} ms, 95% within {metrics['p95_ms']} ms "
+                  f"[median below {t['median_ms']} ms: {mark(metrics['median_ms'] <= t['median_ms'])}]",
+                  f"  checked in the background: {metrics['queued']:.0%} of answers; each check took median "
+                  f"{metrics['verify_median_ms'] / 1000:.1f} s, 95% within {metrics['verify_p95_ms'] / 1000:.1f} s",
+                  f"  Tavily searches: ${metrics.get('search_dollars', 0):.2f} today (hard stop at $10 a day); "
+                  f"{metrics.get('search_month', 0)} this month (compare with your Tavily plan's free credits)",
+                  f"  judge + pre-check cost (OpenAI): ${metrics['dollars']:.2f} [below ${t['dollars']:.2f}: "
+                  f"{mark(metrics['dollars'] <= t['dollars'])}]", '']
     if supply:
         lines += [f"Question supply: {supply['days']} of {SUPPLY_DAYS} days ready (checked {supply['checked']}).", '']
     lines += ['If something is wrong, replace this day before midnight (nobody has played it yet):',
@@ -240,6 +291,11 @@ def refresh_corpus(log=print, state_path=None, update=None, rebuild=None):
         fresh = (rebuild or corpus_module.Corpus)()
         if judge._CORPUS is not None:
             judge._CORPUS = fresh
+        if update is None:      # the passage index and topic clusters follow (only changed documents are re-read)
+            import knowledge
+            import retrieval
+            retrieval.update(log=lambda m: None)
+            knowledge.assign_clusters(log=lambda m: None)
         log(f'Student writing: {added} new documents fetched; {fresh.size:,} in all')
         state = load_state(state_path)
         state['corpusAdded'] = added
@@ -257,12 +313,49 @@ def refresh_corpus(log=print, state_path=None, update=None, rebuild=None):
         _CORPUS_RUNNING.release()
 
 
+_KNOWLEDGE_RUNNING = threading.Lock()
+
+
+def grow_knowledge(log=print, n=None, grow=None):
+    """Read KNOWLEDGE_PER_DAY more passages into the knowledge layer (knowledge.py), from the least-explored
+    topic clusters, so patterns keep accumulating even in weeks when no new questions are needed."""
+    if not _KNOWLEDGE_RUNNING.acquire(blocking=False):
+        return None
+    try:
+        import knowledge
+        if grow is None and not knowledge.stats()['labelled']:
+            return None                       # no topic clusters yet (python3 knowledge.py --cluster)
+        return (grow or knowledge.grow)(n or KNOWLEDGE_PER_DAY, log=log)
+    except Exception as exc:  # noqa: BLE001 - nothing depends on it today; tried again tomorrow
+        log(f'Knowledge growth failed: {type(exc).__name__}: {exc}')
+        return None
+    finally:
+        _KNOWLEDGE_RUNNING.release()
+
+
+_PRECHECK_RUNNING = threading.Lock()
+
+
+def precheck_packs(days, get_pack, log=print):
+    """Pre-check the likely answers of these days' packs (judge.precheck), one run at a time. Never raises."""
+    if not _PRECHECK_RUNNING.acquire(blocking=False):
+        return
+    try:
+        for day in days:
+            judge.precheck(get_pack(day), log=log)
+    except Exception as exc:  # noqa: BLE001 - the live judge still decides every answer
+        log(f'Pre-checks failed: {type(exc).__name__}: {exc}')
+    finally:
+        _PRECHECK_RUNNING.release()
+
+
 def corpus_due(state, today):
     last = state.get('corpusFetched')
     return not last or (today - dt.date.fromisoformat(last)).days >= CORPUS_EVERY_DAYS
 
 
-def run(now, get_pack, log=print, state_path=None, build=None, write=None, supply=None, promote=None, fetch_corpus=None):
+def run(now, get_pack, log=print, state_path=None, build=None, write=None, supply=None, promote=None, fetch_corpus=None,
+        learn=None):
     """One pass of the background job (every 30 minutes). Never raises."""
     build = build or gen.build_pack
     write = write or gen.write_pack
@@ -334,14 +427,39 @@ def run(now, get_pack, log=print, state_path=None, build=None, write=None, suppl
                 gaps = {k: v for k, v in answer_stats.incompleteness().items() if k in today_ids}
             except Exception:  # noqa: BLE001 - the preview goes out anyway
                 gaps = {}
+            try:
+                import answer_stats
+                metrics = answer_stats.judge_metrics(today.isoformat())
+            except Exception:  # noqa: BLE001 - the preview goes out anyway
+                metrics = None
             sent = notify(f'MIT Krillion questions for {tomorrow.strftime("%a %b %d")}',
-                          preview_text(pack, state.get('supply'), judged_today, gaps), log)
+                          preview_text(pack, state.get('supply'), judged_today, gaps, metrics), log)
             state['previewTries'] = {tomorrow.isoformat(): tries + 1}   # gives up after 3 failed tries
             if sent:
                 state['preview'] = tomorrow.isoformat()
             save_state(state, state_path)
 
-    # 5. Once a week: new student writing from every source, fetched in the background.
+    # 5. Once a day: read more passages into the knowledge layer, in the background.
+    state = load_state(state_path)
+    if state.get('knowledgeGrown') != today.isoformat():
+        state['knowledgeGrown'] = today.isoformat()
+        save_state(state, state_path)
+        if learn:
+            learn(log=log)
+        else:
+            threading.Thread(target=grow_knowledge, kwargs={'log': log}, daemon=True).start()
+
+    # 6. Each night: the answers players are likely to type are decided in advance (judge.precheck), for today's pack
+    #    and, once it is built, tomorrow's: most typed answers then get a saved verdict at once.
+    state = load_state(state_path)
+    days = [today] + ([tomorrow] if (gen.PACKS / f'{tomorrow.isoformat()}.json').exists() else [])
+    due = [d for d in days if d.isoformat() not in state.get('prechecked', [])]
+    if due:
+        state['prechecked'] = (state.get('prechecked', []) + [d.isoformat() for d in due])[-14:]
+        save_state(state, state_path)
+        threading.Thread(target=precheck_packs, args=(due, get_pack), kwargs={'log': log}, daemon=True).start()
+
+    # 7. Once a week: new student writing from every source, fetched in the background.
     state = load_state(state_path)
     if corpus_due(state, today):
         state['corpusFetched'] = today.isoformat()

@@ -1,7 +1,9 @@
 const assert = require('assert');
 const fs = require('fs');
 const vm = require('vm');
-const pack = JSON.parse(fs.readFileSync('data/packs-v2/2026-12-13.json', 'utf8'));
+// A fixed pack (kept in the archive since the bank was emptied on 2026-12-15).
+const packPath = ['data/packs-v2/2026-12-13.json', 'data/archive/fresh-start-2026-12-15/packs-v2/2026-12-13.json'].find(f => fs.existsSync(f));
+const pack = JSON.parse(fs.readFileSync(packPath, 'utf8'));
 function createHarness(named = true, finished = null) {
   let now = new Date('2026-12-13T17:00:00Z').getTime();
   class Clock extends Date { constructor(...args) { super(...(args.length ? args : [now])); } static now() { return now; } }
@@ -10,11 +12,17 @@ function createHarness(named = true, finished = null) {
   // The fake server's record of this player's game (finished: seven round points already played).
   const game = {rounds: finished ? finished.map(points => ({answer: 'x', points, timedOut: !points})) : [], current: null}, requests = [];
   const view = () => ({ok: true, rounds: game.rounds, total: game.rounds.reduce((a, r) => a + r.points, 0), finished: game.rounds.length >= 7,
-    ...(game.current ? {current: {index: game.current.index, prompt: game.current.prompt, secondsLeft: Math.max(0, (game.current.deadline - now) / 1000)}} : {})});
+    pending: game.rounds.some(r => r.pending) || ((game.current && game.current.checks) || []).some(c => c.state === 'pending'),
+    ...(game.current ? {current: {index: game.current.index, prompt: game.current.prompt, secondsLeft: Math.max(0, (game.current.deadline - now) / 1000),
+                                  ...(game.current.checks ? {checks: game.current.checks} : {})}} : {})});
   const norm = t => String(t || '').toLowerCase().trim();
   function playRound(body) {
     const q = pack.questions[body.index];
     if (body.index !== game.rounds.length || !game.current) return {...view(), status: 'stale'};
+    if (/^Checkme/.test(body.text || '')) {                 // not on the list: checked in the background
+      (game.current.checks ||= []).push({text: body.text, state: 'pending'});
+      return {...view(), status: 'pending'};
+    }
     const row = body.timedOut ? null : q.answers.find(([aliases]) => aliases.some(a => norm(a) === norm(body.text)));
     if (!row && !body.timedOut) {
       const near = q.answers.find(([aliases]) => aliases.some(a => norm(a) + 'x' === norm(body.text)));
@@ -49,10 +57,15 @@ function createHarness(named = true, finished = null) {
       if (url === '/api/daily') return reply({date: pack.date, id: pack.id, kind: pack.kind, rounds: 7});
       if (url.startsWith('/api/game')) return reply(view());
       if (url.startsWith('/api/answers')) return game.rounds.length >= 7 ? reply(pack) : {ok: false, status: 403, json: async () => ({ok: false})};
-      if (url === '/api/round/start' || url === '/api/round/answer') {
+      if (url === '/api/round/start' || url === '/api/round/answer' || url === '/api/round/next') {
         const body = JSON.parse(options.body);
         posts.push({url, body});
         if (url === '/api/round/answer') return reply(playRound(body));
+        if (url === '/api/round/next') {                     // move on: the round waits for its checks
+          game.rounds.push({answer: '', points: 0, timedOut: true, pending: true, checks: game.current.checks});
+          game.current = null;
+          return reply({...view(), status: 'moved on', points: 0});
+        }
         if (!game.current && body.index === game.rounds.length) game.current = {index: body.index, prompt: pack.questions[body.index].prompt, deadline: now + 28000};
         return reply(view());
       }
@@ -332,7 +345,46 @@ async function topFiveGetsAThumbsUp() {
   assert.equal(added[0].className, 'beaver-crawler');
   assert(added[0].innerHTML.includes('beaver-thumbs.svg'));
 }
+async function backgroundChecksAndSound() {
+  const h = createHarness(), {element, advance, game} = h;
+  const sounds = [];
+  h.ctx.window.Sound = new Proxy({}, {get: (target, name) => name in target ? target[name] : name === 'mode' ? () => 'all' : (...args) => sounds.push([name, ...args])});
+  const heard = name => sounds.filter(s => s[0] === name);
+  vm.runInNewContext(fs.readFileSync('app.js', 'utf8'), h.ctx);
+  await settle();
+  element('startButton').onclick(); await settle();
+  assert.deepEqual(heard('music').at(-1), ['music', true]);               // light music during the rounds
+  advance(3001); await settle();
+  element('answer').value = 'Checkme Roxys';
+  element('answerForm').onsubmit({preventDefault(){}}); await settle();
+  assert(element('checksLine').innerHTML.includes('“Checkme Roxys” checking'));
+  assert.equal(element('moveOn').hidden, false);                          // the player may move on
+  assert.equal(element('answer').value, '');                              // and keeps typing
+  assert.equal(heard('pending').length, 1);
+  element('answer').value = 'zzz';
+  element('answerForm').onsubmit({preventDefault(){}}); await settle();
+  assert.equal(heard('wrong').length, 1);
+  // The server accepts the check while the round is open: the round ends with its points.
+  game.rounds.push({answer: 'Roxy’s', points: 60, timedOut: false, judged: true, checks: [{text: 'Checkme Roxys', state: 'accepted'}]});
+  game.current = null;
+  advance(500); await settle();                                           // during a round: asked every half second
+  assert.deepEqual(heard('correct').at(-1), ['correct', 60]);
+  assert.equal(element('body').dataset.tier, 'ihtfp');
+  advance(3000); await settle();                                          // the walk ends: feedback
+  element('nextButton').onclick(); await settle();
+  advance(3001); await settle();
+  element('answer').value = 'Checkme Zork';
+  element('answerForm').onsubmit({preventDefault(){}}); await settle();
+  element('moveOn').onclick(); await settle();
+  assert(h.posts.some(p => p.url === '/api/round/next'));
+  advance(2000); await settle();                                          // walked on: the round is still being checked
+  assert(element('gameCard').innerHTML.includes('CHECKING YOUR ANSWER'));
+  game.rounds[1] = {answer: 'Zork Hall', points: 30, timedOut: false, judged: true, checks: [{text: 'Checkme Zork', state: 'accepted'}]};
+  for (let i = 0; i < 3; i++) { advance(500); await settle(); }          // the check came back: the feedback updates (asked every 1.5 s off-round)
+  assert(element('gameCard').innerHTML.includes('+30 PTS') && !element('gameCard').innerHTML.includes('CHECKING YOUR ANSWER'));
+}
 (async () => {
+  await backgroundChecksAndSound();
   await topFiveGetsAThumbsUp();
   await firstPlaceGetsConfetti();
   await serverRemembersTheGame();
@@ -343,5 +395,6 @@ async function topFiveGetsAThumbsUp() {
   await runGame(false);
   await runGame(true);
   await checkEachRank();
+  console.log('Background checks passed: pending answers, move on, results that update, and every sound.');
   console.log('Game flow passed: add yourself (verify, save, delete), suggestions and votes, name entry, leaderboards, all ranks, travel speeds, proximity, timeout, perfect-score crowd, results and ranking.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -64,6 +64,12 @@ def api_key():
 
 
 def enabled():
+    """The answer judge runs with the OpenAI key (verifier.py) or, without it, with Liquid's key."""
+    import verifier
+    return verifier.enabled() or bool(api_key())
+
+
+def _liquid_enabled():
     return bool(api_key())
 
 
@@ -81,15 +87,20 @@ def model():
 _ENGLISH = None
 
 
+_ENGLISH_LOCK = threading.Lock()
+
+
 def _english():
     """pyspellchecker's English dictionary, or None if it is not installed."""
     global _ENGLISH
     if _ENGLISH is None:
-        try:
-            from spellchecker import SpellChecker
-            _ENGLISH = SpellChecker()
-        except ImportError:
-            _ENGLISH = False
+        with _ENGLISH_LOCK:                   # loaded once (about a second), not once per waiting player
+            if _ENGLISH is None:
+                try:
+                    from spellchecker import SpellChecker
+                    _ENGLISH = SpellChecker()
+                except ImportError:
+                    _ENGLISH = False
     return _ENGLISH or None
 
 
@@ -102,13 +113,15 @@ def written_at_mit(word, min_docs=3):
     return bool(_CORPUS) and len(_CORPUS.postings.get(word, ())) >= min_docs
 
 
-def spelling(question, text):
+def spelling(question, text, dictionary=True):
     """The typed text with misspelled words corrected, or None if nothing changed. Words of the
-    question's own answers come first; the English dictionary only for words near none of them."""
+    question's own answers come first; the English dictionary only for words near none of them.
+    dictionary=False: the question's own words only (at submit time: the dictionary can take half a second on an
+    unusual long word; the background check does the full correction)."""
     import game
     words = normalize(text).split()
     known = vocabulary(question)
-    english = _english()
+    english = _english() if dictionary else None
     fixed = []
     for word in words:
         if word in known or len(word) < 3 or any(c.isdigit() for c in word) or written_at_mit(word):
@@ -344,8 +357,8 @@ def write_rules(pack, log=print, key=None, provider=None):
     data/judge/rules.json and shown in the owner's preview email. Returns how many were written."""
     import propose_questions as pq
     rules = _load_rules()
-    todo = [q for q in pack['questions'] if (rules.get(q.get('id', '')) or {}).get('prompt') != q['prompt']
-            and judges(q)]   # questions about players: their names never go to an LLM, and the judge skips them anyway
+    todo = [q for q in pack['questions'] if ((rules.get(q.get('id', '')) or {}).get('prompt') != q['prompt']
+                                             or not (rules.get(q.get('id', '')) or {}).get('text')) and judges(q)]   # questions about players: their names never go to an LLM, and the judge skips them anyway
     provider = provider or 'auto'   # OpenAI within its budgets (it knows MIT better), else Groq
     key = key or pq.api_key(provider)
     if not todo or not key:
@@ -366,7 +379,10 @@ def write_rules(pack, log=print, key=None, provider=None):
     for n, q in enumerate(todo, 1):
         text = str((rows.get(n) or {}).get('text', '')).strip()
         if text:
-            rules[q.get('id', '')] = {'prompt': q['prompt'], 'text': text[:600]}
+            row = rules.get(q.get('id', '')) or {}
+            if row.get('prompt') != q['prompt']:
+                row = {}                                # a changed question: its old criteria go too
+            rules[q.get('id', '')] = dict(row, prompt=q['prompt'], text=text[:600])   # keeps the verifier's criteria
             written += 1
     RULES.parent.mkdir(parents=True, exist_ok=True)
     RULES.write_text(json.dumps(rules, ensure_ascii=False, indent=1), encoding='utf-8')
@@ -477,16 +493,19 @@ def decide(pack, index, text, src=None, stats_dir=None, key=None):
     with LOCK:
         saved = _load_judged(pack, stats_dir).get(slot, {}).get(typed)
     if saved:
-        return dict(saved, row=_row(question, saved))
+        return dict(saved, row=_row(question, saved), path='saved')
     started = time.time()
     corrected = spelling(question, text)
+    import verifier
+    if verifier.enabled():                     # search-first verification (verifier.py) replaces the Liquid decision
+        return _decide_with_verifier(pack, index, question, text, typed, corrected, slot, started, stats_dir)
     options = candidates(question, text, corrected)
     try:
         found, counts = evidence(question, [p for p in (corrected, typed) if p][:2], src)
         body = request_body(question, str(text)[:100], corrected, options, found, counts)
         answers = call(body, key)
     except OSError as exc:
-        return {'kind': 'none', 'reason': f'judge unavailable: {exc}', 'row': None}   # not saved: try again next time
+        return {'kind': 'none', 'reason': f'judge unavailable: {exc}', 'row': None, 'path': 'unavailable'}   # not saved
     kind, detail = interpret(answers, options)
     verdict = {'kind': kind, 'typed': str(text)[:100], 'corrected': corrected, 'seconds': round(time.time() - started, 2),
                'at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), 'model': body['model'],
@@ -505,7 +524,167 @@ def decide(pack, index, text, src=None, stats_dir=None, key=None):
         path = _judged_path(pack, stats_dir)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
-    return dict(verdict, row=_row(question, verdict))
+    return dict(verdict, row=_row(question, verdict), path='liquid')
+
+
+def _listed_by_spelling(question, corrected):
+    """The listed row a spelling-corrected answer names ("macgreggor" -> MacGregor), or None: no model needed."""
+    if not corrected:
+        return None
+    import game
+    row = game.match(question, corrected)
+    return question['answers'].index(row) if row is not None else None
+
+
+def _decide_with_verifier(pack, index, question, text, typed, corrected, slot, started, stats_dir=None, offline=False):
+    import verifier
+    listed = [row[0][0] for row in question['answers']]
+    found = _listed_by_spelling(question, corrected)
+    if found is not None:                          # a typo of a listed answer: settled at once, from the list itself
+        verdict = {'kind': 'listed', 'listed': found, 'typed': str(text)[:100], 'corrected': corrected, 'seconds': 0.0,
+                   'at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), 'basis': 'spelling'}
+        with LOCK:
+            data = _load_judged(pack, stats_dir)
+            data.setdefault(slot, {})[typed] = verdict
+            path = _judged_path(pack, stats_dir)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
+        return dict(verdict, row=_row(question, verdict), path='exact')
+    try:
+        result = verifier.decide(question, str(text).strip()[:100], corrected, listed, offline=offline)
+    except Exception as exc:  # noqa: BLE001 - never raises; not saved, so it is tried again next time
+        if offline:
+            return None
+        return {'kind': 'none', 'reason': f'judge unavailable: {type(exc).__name__}: {exc}', 'row': None, 'path': 'unavailable'}
+    if result is None:                         # offline and nothing cached: the answer is checked in the background
+        return None
+    basis = str(result.get('basis', ''))
+    unavailable = 'failed' in basis or 'cap reached' in basis      # no search was possible: not a verdict
+    how = ('exact' if basis.startswith('exact check') else 'cached' if result.get('cached') else
+           'unavailable' if unavailable else 'web' if 'web' in basis else 'local')
+    verdict = {'typed': str(text)[:100], 'corrected': corrected, 'seconds': round(time.time() - started, 2),
+               'at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), 'model': verifier.model(),
+               'basis': result.get('basis'), 'sources': result.get('sources', [])[:4]}
+    if result['overall'] == 'LISTED':
+        verdict.update(kind='listed', listed=result['listed'])
+    elif result['overall'] == 'VALID':
+        verdict.update(kind='new', tier=result.get('tier', 'JUNIOR'), name=result.get('name') or display_name(str(text).strip(), corrected))
+    else:
+        verdict.update(kind='none', reason=f"{result['overall'].lower()}: {result.get('reason', '')}"[:200])
+    if result['overall'] == 'INSUFFICIENT' and unavailable:
+        return dict(verdict, row=None, path=how)   # a failed search is not a verdict: not saved
+    with LOCK:
+        data = _load_judged(pack, stats_dir)
+        data.setdefault(slot, {})[typed] = verdict
+        path = _judged_path(pack, stats_dir)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
+    return dict(verdict, row=_row(question, verdict), path=how)
+
+
+
+PRECHECKED = ROOT / 'data' / 'judge' / 'prechecked.json'
+
+
+def precheck(pack, log=print, dollars=None):
+    """Decide in advance the answers players are likely to type for a pack's questions (verifier.precheck), so most
+    typed answers already have a verdict. Each question once (data/judge/prechecked.json); private questions never.
+    Returns the number of questions checked."""
+    import game
+    import verifier
+    if not verifier.enabled():
+        return 0
+    try:
+        done = json.loads(PRECHECKED.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        done = {}
+    if dollars is None:
+        try:
+            dollars = float(verifier.env().get('VERIFIER_PRECHECK_DOLLARS') or verifier.PRECHECK_DAILY_DOLLARS)
+        except ValueError:
+            dollars = verifier.PRECHECK_DAILY_DOLLARS
+    import propose_questions as pq
+    start, checked = pq.spent_openai()[0], 0
+    todo = [q for q in pack['questions'] if judges(q)
+            and done.get(verifier.question_key(q), {}).get('prompt') != q['prompt']]
+    for n, question in enumerate(todo):
+        key = verifier.question_key(question)
+        # The night's budget is shared evenly by the questions still to check, so every question gets some.
+        left = (dollars - (pq.spent_openai()[0] - start)) / (len(todo) - n)
+        if left <= 0:
+            log(f'Pre-checks stopped: tonight’s ${dollars:.2f} is spent')
+            break
+        listed = [row[0][0] for row in question['answers']]
+        try:
+            with pq.purpose('precheck'):
+                guesses = [g for g in verifier.likely_guesses(question, listed) if game.match(question, g) is None]
+                verifier.criteria(question)             # written now, not when the first player types
+            counts = verifier.precheck(question, guesses, listed, dollars=left, log=log)
+        except Exception as exc:  # noqa: BLE001 - tried again the next night; the live judge still works
+            log(f'Pre-check failed for {question["prompt"]!r}: {type(exc).__name__}: {exc}')
+            continue
+        log(f'Pre-checked {len(guesses)} likely answers for {question["prompt"]!r}: {counts}')
+        if 'SKIPPED' not in counts:
+            done[key] = {'prompt': question['prompt'], 'at': dt.date.today().isoformat(), 'guesses': guesses, 'counts': counts}
+            PRECHECKED.parent.mkdir(parents=True, exist_ok=True)
+            PRECHECKED.write_text(json.dumps(done, ensure_ascii=False, indent=1), encoding='utf-8')
+        checked += 1
+    return checked
+
+NON_ANSWERS = {'idk', 'i dont know', 'dont know', 'i don t know', 'no idea', 'no clue', 'dunno', 'pass', 'skip', 'none',
+               'nothing', 'nobody', 'nowhere', 'test', 'testing', 'lol', 'lmao', 'na', 'n a', 'whatever', 'something',
+               'anything', 'no', 'yes', 'ok', 'okay', 'hi', 'hello', 'help', 'answer', 'bruh', 'umm', 'um', 'hmm'}   # not "idc": MIT's IDC
+KEYBOARD_ROWS = ('qwertyuiop', 'asdfghjkl', 'zxcvbnm')   # letters only: class numbers (6.006, 18.02) are answers
+
+
+def junk(text):
+    """True for typing that is clearly no answer at all: a non-answer ("idk", "pass"), a held-down key ("aaaa"), a run
+    along a keyboard row ("asdf"), or 5+ vowel-less letters that MIT students never write ("xkcdq"). Checked against
+    every listed answer in the bank (2,628): none is junk. Cheap and local: such answers are missed at once."""
+    words = normalize(text).split()
+    flat = ' '.join(words)
+    if not words or flat in NON_ANSWERS or not any(c.isalnum() for c in flat):
+        return True
+    for w in words:
+        if re.search(r'([a-z])\1{3,}', w):                     # aaaa, zzzzz (letters only)
+            return True
+        if len(w) >= 4 and any(w in row or w in row[::-1] for row in KEYBOARD_ROWS):
+            return True
+    letters = [w for w in words if w.isalpha()]
+    if letters and all(len(w) >= 5 and not re.search(r'[aeiouy]', w) for w in letters):   # short acronyms (MDL, TFP) are answers
+        return _written(' '.join(letters)) is False             # never in student writing: not an acronym they use
+    return False
+
+
+def _written(phrase):
+    """True / False: whether student writing contains the phrase; None when there is no passage index to ask."""
+    try:
+        import retrieval
+        if not retrieval.keyword('mit', 1):
+            return None                                           # no index (or an empty one): no opinion
+        return bool(retrieval.keyword(phrase, 1))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def quick(pack, index, text, stats_dir=None):
+    """A verdict for an answer not on the list from what needs no network request (judge.decide's shape), or None:
+    the same answer judged earlier in this pack, a saved verifier verdict (often from the nightly pre-check), or an
+    exact check on cached data. Used at submit time, so play never waits (judging.py checks the rest)."""
+    question = pack['questions'][index]
+    typed = normalize(text)
+    slot = f'{pack["id"]}:{index}'
+    if junk(text):                                 # clearly no answer: missed at once, never checked
+        return {'kind': 'none', 'reason': 'not an answer', 'row': None, 'path': 'junk'}
+    with LOCK:
+        saved = _load_judged(pack, stats_dir).get(slot, {}).get(typed)
+    if saved:
+        return dict(saved, row=_row(question, saved), path='saved')
+    import verifier
+    if not verifier.enabled():
+        return None
+    return _decide_with_verifier(pack, index, question, text, typed, spelling(question, text, dictionary=False), slot,
+                                 time.time(), stats_dir, offline=True)
 
 
 def display_name(typed, corrected):

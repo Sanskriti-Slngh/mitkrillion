@@ -17,6 +17,7 @@ Answer logs store no player identifiers: only the day, the question id and the t
 from __future__ import annotations
 
 import datetime as dt
+import collections
 import json
 import os
 from pathlib import Path
@@ -118,6 +119,68 @@ def record(pack, index, kind, answer=None, text='', stats_dir=None, judged=None,
     raise ValueError('Unknown record kind')
 
 
+
+# ---- how fast and how cheaply typed answers are decided --------------------------------------------------------
+# Paths: "list" (matched the answer list), "saved" (the same answer was judged before in this pack), "exact" (an exact
+# check: MBTA lines, places), "cached" (a verdict decided earlier, often by the nightly pre-check), "local" (the
+# judge on our own evidence), "web" (the judge needed a web search), "liquid" (the previous judge), "unavailable"
+# (the judge failed), "not judged" (too short, or past the judge's limit for the round).
+NO_API = ('list', 'saved', 'exact', 'cached', 'junk', 'not judged')
+TARGETS = {'without_api': 0.90, 'web': 0.02, 'median_ms': 100, 'dollars': 0.50}
+
+
+def judge_event(pack, path, seconds, stats_dir=None, kind='ack'):
+    """Record one typed answer (kind "ack": how it was decided at submit time, "queued" if sent to a background check,
+    and how long the reply took) or one background check (kind "verify": its path and how long it took)."""
+    target = Path(stats_dir or STATS) / 'judge-metrics' / f"{pack['date']}.jsonl"
+    with LOCK:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open('a', encoding='utf-8') as f:
+            f.write(json.dumps({'kind': kind, 'path': path, 'ms': round(seconds * 1000)}) + '\n')
+
+
+def judge_metrics(day, stats_dir=None):
+    """One day's answer-deciding numbers, or None if nobody answered: {"answers", "paths" (how answers were decided at
+    submit time), "without_api" (share settled with no model call), "queued" (share sent to a background check),
+    "web" (share whose check needed the web), "median_ms" / "p95_ms" (submit acknowledgment), "verify_median_ms" /
+    "verify_p95_ms" (background checks), "dollars" (judge + pre-checks, from the OpenAI ledger)}."""
+    import propose_questions as pq
+    try:
+        rows = [json.loads(line) for line in (Path(stats_dir or STATS) / 'judge-metrics' / f'{day}.jsonl')
+                .read_text(encoding='utf-8').splitlines() if line.strip()]
+    except (OSError, ValueError):
+        return None
+    acks = [r for r in rows if r.get('kind', 'ack') == 'ack']
+    checks = [r for r in rows if r.get('kind') == 'verify']
+    if not acks:
+        return None
+    paths = collections.Counter(r['path'] for r in acks)
+    checked = collections.Counter(r['path'] for r in checks)
+    pct = lambda ms, q: ms[min(len(ms) - 1, int(len(ms) * q))] if ms else 0
+    ms, vms = sorted(r['ms'] for r in acks), sorted(r['ms'] for r in checks)
+    return {'answers': len(acks), 'paths': dict(paths.most_common()), 'checks': dict(checked.most_common()),
+            'without_api': sum(paths[p] for p in NO_API) / len(acks), 'queued': paths['queued'] / len(acks),
+            'web': (paths['web'] + checked['web']) / len(acks),
+            'median_ms': pct(ms, 0.5), 'p95_ms': pct(ms, 0.95), 'verify_median_ms': pct(vms, 0.5), 'verify_p95_ms': pct(vms, 0.95),
+            'dollars': round(pq.spent_on('judge', day) + pq.spent_on('precheck', day), 4),
+            'search_dollars': _search_dollars(day), 'search_month': _search_month(day)}
+
+
+def _search_dollars(day):
+    try:
+        import verifier
+        return round(verifier.provider_spent('tavily', day)[1], 4)
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def _search_month(day):
+    try:
+        import verifier
+        return verifier.provider_month('tavily', day[:7])
+    except Exception:  # noqa: BLE001
+        return 0
+
 ROUND_POINTS = {0, 10, 30, 60, 85, 100}
 
 
@@ -130,6 +193,41 @@ def clean_name(name):
     name = re.sub(r"[^\w .'’\-]", '', str(name or ''), flags=re.UNICODE)
     name = ' '.join(name.split())[:20].strip()
     return name or DEFAULT_NAME
+
+
+def update_score(pack, rounds, stats_dir=None, player_id=None, name=None, provisional=False):
+    """A finished game on the leaderboard, put there by the server as its rounds settle: the first call adds it, later
+    calls change its score when a background check changed a round (the score histogram moves with it).
+    provisional: some answer is still being checked (the board marks it)."""
+    if not isinstance(rounds, list) or len(rounds) != len(pack['questions']) or \
+            not all(isinstance(r, int) and not isinstance(r, bool) and r in ROUND_POINTS for r in rounds):
+        raise ValueError('Invalid round points')
+    if not (isinstance(player_id, str) and PLAYER_ID.match(player_id)):
+        raise ValueError('Invalid player id')
+    total = sum(rounds)
+    stats_dir = Path(stats_dir or STATS)
+    with LOCK:
+        board_path = stats_dir / 'leaderboard' / f"{pack['date']}.json"
+        board = _read_json(board_path, {})
+        players = board.setdefault(pack['id'], {})
+        old = players.get(player_id)
+        if old and old['score'] == total and bool(old.get('provisional')) == provisional:
+            return total
+        players[player_id] = {'name': old['name'] if old else clean_name(name), 'score': total,
+                              'at': old['at'] if old else dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
+                              **({'provisional': True} if provisional else {})}
+        _write_json(board_path, board)
+        path = stats_dir / 'scores' / f"{pack['date']}.json"
+        data = _read_json(path, {})
+        counts = data.setdefault(pack['id'], {})
+        if old and old['score'] != total and counts.get(str(old['score']), 0) > 0:
+            counts[str(old['score'])] -= 1
+            if not counts[str(old['score'])]:
+                del counts[str(old['score'])]
+        if not old or old['score'] != total:
+            counts[str(total)] = counts.get(str(total), 0) + 1
+        _write_json(path, data)
+    return total
 
 
 def record_score(pack, rounds, stats_dir=None, player_id=None, name=None):
@@ -250,6 +348,7 @@ def leaderboard(pack, player_id=None, limit=10, stats_dir=None, badges=None, car
         if position == 1 or row['score'] != rows[position - 2][1]['score']:
             rank = position
         ranked.append({'rank': rank, 'name': row['name'], 'score': row['score'], 'you': pid == player_id,
+                       **({'provisional': True} if row.get('provisional') else {}),
                        **({'badge': badges[pid]} if badges and badges.get(pid) else {}),
                        **({'profile': cards[pid]} if cards and cards.get(pid) else {})})
     you = next((r for r in ranked if r['you']), None)

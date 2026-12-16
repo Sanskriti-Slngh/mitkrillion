@@ -23,7 +23,7 @@ import generate_daily as gen
 
 LOCK = threading.Lock()
 # Player answer logs, community data and the fetch cache are never served.
-PUBLIC_FILES = ('index.html', 'privacy.html', 'app.js', 'styles.css')  # plus everything under assets/
+PUBLIC_FILES = ('index.html', 'privacy.html', 'app.js', 'sounds.js', 'styles.css')  # plus everything under assets/
 PRIVATE_DIRS = ('data/stats', 'data/community', 'data/cache', 'data/drafts', 'data/drafts-v2', 'data/proposals', 'data/corpus', 'data/profiles', 'tests', '.git', '__pycache__')
 ROOT = gen.ROOT
 LIMITS = ratelimit.Limiter()
@@ -85,7 +85,8 @@ def judge_sources():
 
 
 def game_action(body, action, day=None, stats_dir=None, allow=lambda rule: True):
-    """/api/round/start and /api/round/answer: the server times each round and checks each answer.
+    """/api/round/start, /api/round/answer and /api/round/next (move on while answers are checked): the server
+    times each round and checks each answer.
     Returns (status, json)."""
     try:
         data = json.loads(body)
@@ -106,6 +107,8 @@ def game_action(body, action, day=None, stats_dir=None, allow=lambda rule: True)
             return 200, dict(game.start_round(pack, player, index, stats_dir), ok=True)
         if not allow('answer'):
             return 429, {'ok': False, 'message': 'Slow down a little, then try again.'}
+        if action == 'next':
+            return 200, dict(game.move_on(pack, player, index, stats_dir), ok=True)
         return 200, dict(game.answer(pack, player, index, data.get('text'), name=data.get('name'),
                                      timed_out=data.get('timedOut') is True, stats_dir=stats_dir, src=judge_sources()), ok=True)
     except game.GameError as exc:
@@ -345,7 +348,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split('?', 1)[0]
-        if path not in self.POST_RULES and path not in ('/api/round/start', '/api/round/answer'):
+        if path not in self.POST_RULES and path not in ('/api/round/start', '/api/round/answer', '/api/round/next'):
             self.send_error(404)
             return
         if self.limited(path):
@@ -355,7 +358,7 @@ class Handler(SimpleHTTPRequestHandler):
         except ValueError:
             self.send_json({'ok': False, 'message': 'That is too long.'}, 413)
             return
-        if path in ('/api/round/start', '/api/round/answer'):
+        if path in ('/api/round/start', '/api/round/answer', '/api/round/next'):
             status, payload = game_action(body, path.rsplit('/', 1)[1], allow=self.allow)
             self.send_json(payload, status)
             return
@@ -390,6 +393,11 @@ if __name__ == '__main__':
     print(f'MIT Krillion: http://{args.host}:{args.port}', flush=True)
     threading.Thread(target=prepare_ahead, daemon=True).start()
     if judge.enabled():
+        import judging
+        import verifier
         judge.load_corpus_in_background()
-        print(f'Answer judge: Liquid {judge.model()} for answers not on the lists', flush=True)
+        judging.start(log=lambda m: print(m, flush=True))   # answers not on the lists are checked in the background
+        threading.Thread(target=judging.warm, daemon=True).start()
+        print(f'Answer judge: {verifier.model() + " (search-first)" if verifier.enabled() else "Liquid " + judge.model()}, '
+              f'{judging.WORKERS} background checks at a time', flush=True)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()

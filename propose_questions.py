@@ -111,6 +111,41 @@ def spent_openai(day=None):
     return today, month
 
 
+_PURPOSE = threading.local()
+FORCED_PURPOSE = None      # set by benchmark scripts: every thread's spending is labelled this (never "judge")
+
+
+class purpose:
+    """Label this thread's OpenAI spending (e.g. "judge", "precheck"): the ledger keeps a total per label, so the
+    answer judge's daily cost can be told apart from discovery's. The outermost label wins."""
+
+    def __init__(self, name):
+        self.name, self.outer = name, None
+
+    def __enter__(self):
+        self.outer = getattr(_PURPOSE, 'name', None)
+        _PURPOSE.name = self.outer or self.name
+        return self
+
+    def __exit__(self, *exc):
+        _PURPOSE.name = self.outer
+
+
+def _label(row, dollars):
+    name = FORCED_PURPOSE or getattr(_PURPOSE, 'name', None)
+    if name:
+        row.setdefault('by_purpose', {})[name] = round(row.get('by_purpose', {}).get(name, 0.0) + dollars, 6)
+
+
+def spent_on(name, day=None):
+    """Dollars of OpenAI spending labelled `name` on a day (default today)."""
+    try:
+        ledger = json.loads(LEDGER.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return 0.0
+    return (ledger.get(day or time.strftime('%Y-%m-%d'), {}).get('by_purpose') or {}).get(name, 0.0)
+
+
 def _record(model, usage):
     import quality
     price_in, price_out = quality.PRICES.get(model, (5.00, 20.00))
@@ -125,6 +160,7 @@ def _record(model, usage):
         row['prompt_tokens'] += usage.get('prompt_tokens', 0)
         row['completion_tokens'] += usage.get('completion_tokens', 0)
         row['dollars'] = round(row['dollars'] + dollars, 6)
+        _label(row, dollars)
         LEDGER.parent.mkdir(parents=True, exist_ok=True)
         temp = LEDGER.with_suffix('.tmp')
         temp.write_text(json.dumps(ledger, indent=1), encoding='utf-8')
@@ -143,17 +179,34 @@ def order():
     return out
 
 
+def record_cost(dollars, calls=1):
+    """Add a fixed charge to today's OpenAI spending (web search calls are priced per call, not per token)."""
+    with _LEDGER_LOCK:
+        try:
+            ledger = json.loads(LEDGER.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            ledger = {}
+        row = ledger.setdefault(time.strftime('%Y-%m-%d'), {'calls': 0, 'prompt_tokens': 0, 'completion_tokens': 0, 'dollars': 0.0})
+        row['calls'] += calls
+        row['dollars'] = round(row['dollars'] + dollars, 6)
+        _label(row, dollars)
+        LEDGER.parent.mkdir(parents=True, exist_ok=True)
+        temp = LEDGER.with_suffix('.tmp')
+        temp.write_text(json.dumps(ledger, indent=1), encoding='utf-8')
+        temp.replace(LEDGER)
+
+
 def route():
     """(provider, key) that the next "auto" call goes to first, or (None, None)."""
     first = (order() or [None])[0]
     return first, api_key(first) if first else None
 
 
-def ask(messages, key=None, model=None, attempts=4, provider='auto'):
+def ask(messages, key=None, model=None, attempts=4, provider='auto', effort=None):
     """One chat call; returns the parsed JSON reply. provider "auto": OpenAI within its budgets, else (or if the
-    OpenAI call fails) Groq."""
+    OpenAI call fails) Groq. effort: a reasoning model's reasoning_effort ("none" is fastest; default "low")."""
     if provider != 'auto':
-        return _ask_one(messages, key, model, attempts, provider)
+        return _ask_one(messages, key, model, attempts, provider, effort)
     providers = order()
     if not providers:
         raise OSError('No LLM available: set OPENAI_API_KEY or GROQ_API_KEY in .env')
@@ -166,7 +219,7 @@ def ask(messages, key=None, model=None, attempts=4, provider='auto'):
     raise error
 
 
-def _ask_one(messages, key, model=None, attempts=4, provider='groq'):
+def _ask_one(messages, key, model=None, attempts=4, provider='groq', effort=None):
     """One chat call to one provider; returns the parsed JSON reply. Retries rate limits and malformed JSON."""
     use_format = True
     model = model or model_for(provider)
@@ -174,7 +227,7 @@ def _ask_one(messages, key, model=None, attempts=4, provider='groq'):
     for attempt in range(attempts):
         payload = {'model': model, 'messages': messages, 'max_completion_tokens': 4000}
         if reasoning:
-            payload['reasoning_effort'] = 'low'       # reasoning models take no temperature
+            payload['reasoning_effort'] = effort or 'low'     # reasoning models take no temperature
         else:
             payload['temperature'] = 0.2
         if provider == 'groq':
