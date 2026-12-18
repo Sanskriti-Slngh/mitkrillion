@@ -240,7 +240,7 @@
       const named = Boolean(player.name);
       card.innerHTML = `<div class="title-screen"><div class="game-title">MIT KRILLION</div><div class="subtitle">THE DAILY CHALLENGE</div><p>7 prompts · 25 seconds each · rarer answers score more</p>${named
         ? `<p class="player-line">PLAYING AS <strong>${escapeHtml(player.name)}</strong> <button class="help-link inline-link" id="changeName">CHANGE</button></p><button class="primary-button start-button" id="startButton">BEGIN THE CHALLENGE →</button>`
-        : '<p class="player-line">ENTER YOUR NAME BELOW TO BEGIN ↓</p>'}<button class="help-link" id="introHelp">HOW TO PLAY</button><div class="edition">${displayDate.toUpperCase()} · ${pack.kind === 'mit-sourced' ? 'MIT-SOURCED EDITION' : 'STARTER EDITION'}</div></div>`;
+        : '<p class="player-line">ENTER YOUR NAME BELOW TO BEGIN ↓</p>'}<button class="help-link" id="introHelp">HOW TO PLAY</button>${sound.mode() === 'all' && !(sound.running && sound.running()) ? '<p class="music-hint" id="musicHint">♫ Music starts when you click or type</p>' : ''}<div class="edition">${displayDate.toUpperCase()} · ${pack.kind === 'mit-sourced' ? 'MIT-SOURCED EDITION' : 'STARTER EDITION'}</div></div>`;
       if (named) {
         document.getElementById('startButton').onclick = startQuestion;
         document.getElementById('changeName').onclick = () => { player.name = ''; savePlayer(); render(); };

@@ -1380,6 +1380,35 @@ def _checked_against(answer):
     return 'Checked against student writing' if 'mitadmissions' in answer.get('url', '') else 'Checked against Wikipedia'
 
 
+def _add_judged_facts(qid, entries):
+    """Answers the answer judge settled for this question, kept forever (verifier.facts_for): an accepted answer joins
+    the list with its sources; a typo or nickname of a listed answer becomes one of its aliases."""
+    try:
+        import verifier
+        facts = verifier.facts_for(qid)
+    except Exception:  # noqa: BLE001 - no facts store: the list as discovered
+        return
+    norm = lambda t: ' '.join(re.sub(r"[^a-z0-9 ]", ' ', str(t).lower().replace('’', '').replace("'", '')).split())
+    for fact in facts:
+        detail = fact['detail']
+        names = [n for n in dict.fromkeys([fact['name'], fact['typed']]) if n]
+        known = next((e for e in entries if any(norm(a) in {norm(n) for n in names} for a in e.aliases)), None)
+        if fact['verdict'] == 'LISTED' and known is None and isinstance(detail.get('listed'), int):
+            known = next((e for e in entries if 0 <= detail['listed'] < len(entries) and e is entries[detail['listed']]), None)
+        if known is not None:
+            for n in names:
+                if norm(n) not in {norm(a) for a in known.aliases}:
+                    known.aliases.append(n)
+            continue
+        if fact['verdict'] != 'VALID':
+            continue
+        source = next((s for s in detail.get('sources') or [] if s.get('url')), {})
+        entries.append(Entry(key=f'{qid}:judged:{fact["entity_key"]}', aliases=names, signal=0,
+                             url=source.get('url') or 'https://mitadmissions.org/?s=' + urllib.parse.quote_plus(names[0]),
+                             detail=f'Accepted by the answer judge on {fact["decided"]}'
+                                    + (f' · {source.get("source")}: {source.get("title", "")[:60]}' if source else '')))
+
+
 def discovered_specs(path=None):
     """Experience-first questions (discover.py): each answer was checked by the answer judge against student
     writing or its Wikipedia article. Rarity comes from how often students write about each one."""
@@ -1392,6 +1421,7 @@ def discovered_specs(path=None):
                          url=a.get('url') or 'https://mitadmissions.org/?s=' + urllib.parse.quote_plus(a['name']),
                          detail=_checked_against(a))
                    for a in q['answers'] if (a.get('verification') or {}).get('status', 'supported') == 'supported']
+        _add_judged_facts(q['id'], entries)
         out.append(Spec(id=q['id'], family=q['family'], category=FAMILY_NAMES.get(q['family'], 'MIT'), prompt=q['prompt'],
                         source_title='MIT student writing and Wikipedia, each answer checked by an answer judge',
                         source_url='https://mitadmissions.org/blogs/', entries=entries, method='signal',

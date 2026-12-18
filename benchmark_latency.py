@@ -115,7 +115,8 @@ def run(cases_path, max_cases, players, log=print):
     acks = [m for m in metrics if m.get('kind') == 'ack']
     log('how submissions were answered: ' + ', '.join(f'{p} {sum(1 for m in acks if m["path"] == p)}' for p in sorted({m['path'] for m in acks})))
     verify = [m for m in metrics if m.get('kind') == 'verify']
-    for stage in ('preflight_ms', 'exact_cache_ms', 'corpus_retrieval_ms', 'wikipedia_ms', 'adjudication_ms', 'web_search_ms', 'total_verification_ms'):
+    for stage in ('preflight_ms', 'exact_cache_ms', 'criteria_ms', 'corpus_retrieval_ms', 'wikipedia_ms', 'adjudication_ms',
+                  'web_search_ms', 'total_verification_ms'):
         values = [m[stage] for m in verify if stage in m]
         if values:
             log(f'  {stage:<22} median {pct(values, 0.5):>6.0f} ms, slowest {max(values):>6.0f} ms  ({len(values)} checks)')

@@ -202,11 +202,11 @@ def route():
     return first, api_key(first) if first else None
 
 
-def ask(messages, key=None, model=None, attempts=4, provider='auto', effort=None):
+def ask(messages, key=None, model=None, attempts=4, provider='auto', effort=None, max_tokens=None):
     """One chat call; returns the parsed JSON reply. provider "auto": OpenAI within its budgets, else (or if the
     OpenAI call fails) Groq. effort: a reasoning model's reasoning_effort ("none" is fastest; default "low")."""
     if provider != 'auto':
-        return _ask_one(messages, key, model, attempts, provider, effort)
+        return _ask_one(messages, key, model, attempts, provider, effort, max_tokens)
     providers = order()
     if not providers:
         raise OSError('No LLM available: set OPENAI_API_KEY or GROQ_API_KEY in .env')
@@ -219,13 +219,13 @@ def ask(messages, key=None, model=None, attempts=4, provider='auto', effort=None
     raise error
 
 
-def _ask_one(messages, key, model=None, attempts=4, provider='groq', effort=None):
+def _ask_one(messages, key, model=None, attempts=4, provider='groq', effort=None, max_tokens=None):
     """One chat call to one provider; returns the parsed JSON reply. Retries rate limits and malformed JSON."""
     use_format = True
     model = model or model_for(provider)
     reasoning = provider == 'groq' or model.startswith(('gpt-5', 'o1', 'o3', 'o4'))
     for attempt in range(attempts):
-        payload = {'model': model, 'messages': messages, 'max_completion_tokens': 4000}
+        payload = {'model': model, 'messages': messages, 'max_completion_tokens': max_tokens or 4000}
         if reasoning:
             payload['reasoning_effort'] = effort or 'low'     # reasoning models take no temperature
         else:

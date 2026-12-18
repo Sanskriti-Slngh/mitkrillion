@@ -562,9 +562,9 @@ def _decide_with_verifier(pack, index, question, text, typed, corrected, slot, s
     if result is None:                         # offline and nothing cached: the answer is checked in the background
         return None
     basis = str(result.get('basis', ''))
-    unavailable = 'failed' in basis or 'cap reached' in basis      # no search was possible: not a verdict
-    how = ('exact' if basis.startswith('exact check') else 'cached' if result.get('cached') else
-           'unavailable' if unavailable else 'web' if 'web' in basis else 'local')
+    unavailable = verifier.search_failed(result)                    # no search was possible: not a verdict
+    how = ('unavailable' if unavailable else 'exact' if basis.startswith('exact check') else
+           'cached' if result.get('cached') else 'web' if 'web' in basis else 'local')
     verdict = {'typed': str(text)[:100], 'corrected': corrected, 'seconds': round(time.time() - started, 2),
                'at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), 'model': verifier.model(),
                'basis': result.get('basis'), 'sources': result.get('sources', [])[:4],
@@ -668,7 +668,7 @@ def _written(phrase):
             _INDEX.update(at=time.time(), ok=bool(retrieval.keyword('mit', 1)))
         if not _INDEX['ok']:
             return None                                           # no index (or an empty one): no opinion
-        return bool(retrieval.keyword(phrase, 1))
+        return bool(retrieval.keyword(phrase, 1, phrase=True))     # the words together, in order: never just one of them
     except Exception:  # noqa: BLE001
         return None
 
@@ -741,17 +741,25 @@ def accepted(pack, stats_dir=None):
 
 
 def also_accepted(pack, stats_dir=None):
-    """New answers the judge accepted today, per question index, for the results page: {index: [[name, points], ...]}.
-    Typos of listed answers are not repeated (they are on the list already)."""
-    out = {}
+    """New answers the judge accepted, per question index, for the results page: {index: [[name, points], ...]}: today's,
+    and every one accepted for the same question before (permanent facts, verifier.facts_for). Answers on the list and
+    typos of listed answers are not repeated."""
+    found = {}
+    try:
+        import verifier
+        for i, q in enumerate(pack['questions']):
+            listed = {normalize(a) for row in q['answers'] for a in row[0]}
+            for fact in verifier.facts_for(verifier.question_key(q), ('VALID',)):
+                tier = fact['detail'].get('tier')
+                if tier in dict(TIERS) and normalize(fact['name']) not in listed:
+                    found.setdefault(i, {}).setdefault(normalize(fact['name']), [fact['name'], dict(TIERS)[tier]])
+    except Exception:  # noqa: BLE001 - today's verdicts below still show
+        pass
     for slot, rows in _load_judged(pack, stats_dir).items():
         pack_id, index = slot.rsplit(':', 1)
         if pack_id != pack['id']:
             continue
-        seen = {}
         for verdict in rows.values():
             if verdict.get('kind') == 'new' and verdict.get('name') and verdict.get('tier') in dict(TIERS):
-                seen.setdefault(normalize(verdict['name']), [verdict['name'], dict(TIERS)[verdict['tier']]])
-        if seen:
-            out[int(index)] = sorted(seen.values(), key=lambda row: (row[1], row[0]))
-    return out
+                found.setdefault(int(index), {}).setdefault(normalize(verdict['name']), [verdict['name'], dict(TIERS)[verdict['tier']]])
+    return {i: sorted(seen.values(), key=lambda row: (row[1], row[0])) for i, seen in found.items() if seen}

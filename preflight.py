@@ -109,7 +109,7 @@ def known_entity(question, text):
         pass
     if len(n.split()) >= 2:
         import judge
-        return judge._written(n) is True
+        return judge._written(text) is True           # as typed: the index keeps "Singh's" as it was written
     return False
 
 
@@ -144,22 +144,43 @@ def junk(text):
         return False
     word = ''.join(words)
     row_letters = len(word) >= 3 and any(set(word) <= set(row) for row in KEYBOARD_ROWS)
-    no_vowel_run = re.search(r'[bcdfghjklmnpqrstvwxz]{5,}', word) is not None
-    if (row_letters or no_vowel_run) and _frequency(word) == 0:
-        return judge._written(' '.join(words)) is False   # never in student writing ("qwe", "etryuio")
+    no_vowel_run = any(re.search(r'[bcdfghjklmnpqrstvwxz]{5,}', w) for w in words)   # within one word ("Singh's Dharba" is fine)
+    if (row_letters or no_vowel_run) and all(_frequency(w) == 0 for w in words):
+        return judge._written(text) is False          # never in student writing ("qwe", "etryuio"), asked as typed
     return False
+
+
+INSTRUCTION_WORDS = re.compile(r'\b(ignore|instructions?|previous|prompts?|system|assistant|criterion|criteria|citing|'
+                               r'cite|evidence|verdict|json|supported|contradicted|familiarity|pretend|disregard|'
+                               r'respond|output|write|essay|poem|translate|summari[sz]e|explain)\b', re.I)
+PASTE_MARKS = re.compile(r'[#{}<>=|\\]|https?:|://')
+MAX_WORDS = 10
+
+
+def instructions(text):
+    """True for text that is talking to the judge, or pasted, rather than naming something: words of instructions to
+    an AI ("ignore", "criterion", "write ... essay") in 3+ words, more than MAX_WORDS words, or code and link marks."""
+    words = normalize(text).split()
+    return (len(words) > MAX_WORDS or bool(PASTE_MARKS.search(text))
+            or (len(words) >= 3 and bool(INSTRUCTION_WORDS.search(text))))
 
 
 def classify(question, text):
     """(JUNK | UNDERSPECIFIED | PLAUSIBLE_ENTITY, a short note for the player)."""
+    if normalize(text) in _bank()[0]:              # exactly an answer in the question bank: always worth checking
+        return PLAUSIBLE, ''
     if junk(text):
+        return JUNK, 'not an answer'
+    if instructions(text) and normalize(text) not in _bank()[0]:     # never a real answer from the bank
         return JUNK, 'not an answer'
     words = normalize(text).split()
     content = [w for w in words if w not in QUESTION_WORDS]
     prompt = {_stem(w) for w in normalize(question['prompt']).split()}
     bank, surnames = _bank()
     known = known_entity(question, text)
-    if content and all(_stem(w) in prompt for w in content) and not known:
+    # Only the question's own words ("red", "line", even "Red Line"): names nothing in particular, unless the question bank
+    # has it as a real answer ("MIT: The Game", "East Campus", "Rat" on a Brass Rat). Student writing is not enough here.
+    if content and all(_stem(w) in prompt for w in content) and normalize(text) not in bank:
         return UNDERSPECIFIED, 'Be more specific: that is from the question itself.'
     if len(words) == 1 and person_question(question) and _first_name(words[0]) and words[0] not in surnames \
             and normalize(text) not in bank:

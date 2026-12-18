@@ -19,7 +19,12 @@
     musicBus = ctx.createGain(); musicBus.gain.value = 0.0; musicBus.connect(master);
     return ctx;
   }
-  function unlock() { const c = audio(); if (c && c.state === 'suspended') c.resume(); }
+  function unlock() {
+    const c = audio();
+    if (c && c.state === 'suspended') c.resume();
+    const hint = document.getElementById && document.getElementById('musicHint');
+    if (hint) hint.hidden = true;                                   // the "music starts when you click" note goes
+  }
   const freq = n => 440 * Math.pow(2, (n - 69) / 12);         // MIDI note -> Hz
 
   // One note: wave, MIDI note, start (seconds from now), length, volume, into a bus; optional pitch slide.
@@ -141,6 +146,8 @@
       musicTimer = setInterval(schedule, 50);
     },
     mode: () => mode,
+    // True once the browser lets the page make sound (after the first click or key).
+    running: () => Boolean(ctx && ctx.state === 'running'),
     cycle() {
       mode = MODES[(MODES.indexOf(mode) + 1) % MODES.length];
       try { localStorage.setItem(KEY, mode); } catch {}
@@ -153,15 +160,17 @@
   };
 
   const CHORDS = [[48, 60, 64, 67, 72], [45, 57, 60, 64, 69], [41, 53, 57, 60, 65], [43, 55, 59, 62, 67]];
-  const MUSIC_VOLUME = 0.045, EIGHTH = 60 / 92 / 2;            // 92 beats a minute
+  const MUSIC_VOLUME = 0.09, EIGHTH = 60 / 92 / 2;             // 92 beats a minute; loud enough for laptop speakers
   const ARP = [1, 2, 3, 4, 3, 2, 3, 1];
   function schedule() {
     if (!ctx || !musicWanted) return;
     while (nextBeat < ctx.currentTime + 0.25) {
       const bar = Math.floor(beat / 8) % CHORDS.length, step = beat % 8, chord = CHORDS[bar];
       const at = nextBeat - ctx.currentTime;
-      if (step % 4 === 0) note(musicBus, 'triangle', chord[0] - (step === 4 ? 0 : 12), at, EIGHTH * 3, MUSIC_VOLUME * 2.2);
-      note(musicBus, 'sine', chord[ARP[step]] + 12, at, EIGHTH * 0.9, MUSIC_VOLUME);
+      // The bass sits an octave up (laptop speakers barely play below ~100 Hz); the arpeggio is a triangle, which
+      // carries on small speakers where a pure sine wave fades out.
+      if (step % 4 === 0) note(musicBus, 'triangle', chord[0] + (step === 4 ? 12 : 0), at, EIGHTH * 3, MUSIC_VOLUME * 1.6);
+      note(musicBus, 'triangle', chord[ARP[step]] + 12, at, EIGHTH * 0.9, MUSIC_VOLUME);
       if (step === 0 && bar % 2 === 0) note(musicBus, 'sine', chord[4] + 12, at, EIGHTH * 6, MUSIC_VOLUME * 0.6);
       nextBeat += EIGHTH;
       beat++;

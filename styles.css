@@ -116,3 +116,4 @@ body[data-stage="traveling"][data-tier="brass"] .confetti i,body[data-stage="fee
 @media(prefers-reduced-motion:reduce){.spotlight{display:none}}
 .answer-checks{min-height:20px;margin:6px 0 0;font-size:17px;color:#fff5df;text-shadow:1px 1px #46332c;display:flex;flex-wrap:wrap;gap:4px 14px}.answer-checks .check-pending{opacity:.85}.answer-checks .check-accepted{color:#b9f2c4}.answer-checks .check-rejected{opacity:.6;text-decoration:line-through}.move-on{margin-top:6px;font-size:16px}.checking-note{font-size:17px;color:#efbb70;letter-spacing:1px}
 .sound-button{top:136px}.sound-button.off{opacity:.55}@media(max-width:600px){.sound-button{top:130px}}
+.music-hint{font-size:16px!important;letter-spacing:2px!important;opacity:.85;margin:14px 0 0}.music-hint[hidden]{display:none}
